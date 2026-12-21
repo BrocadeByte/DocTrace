@@ -249,100 +249,24 @@ graph TB
 
 ## Quick Start
 
-### Requirements
+**Linux installation.** For a personal trial, start with 2 CPU cores, 4 GB of RAM and 20 GB of free disk space. Start [Docker Engine](https://docs.docker.com/engine/install/) and install the [Docker Compose v2 plugin](https://docs.docker.com/compose/install/linux/). The host needs internet access, Bash, curl, OpenSSL, tar and flock. The installer builds the application and starts its database, search and storage services in containers.
 
-| Component | Version | Description |
-|------|---------|------|
-| **JDK** | 21 | Records and virtual threads |
-| **Node.js** | >= 20.19 | Frontend build |
-| **PostgreSQL** | 16+ | Requires the `pgvector` extension |
-| **Elasticsearch** | 8.x | Requires the IK Chinese analyzer plugin |
-| **MinIO** | latest | Object storage, optional |
-| **DashScope API Key** | - | Shared by LLM Chat and Embedding |
-
-### 1. Initialize Middleware
-
-<details>
-<summary><b>PostgreSQL + pgvector</b></summary>
+Run the [installer](install.sh) in Bash.
 
 ```bash
-# Install pgvector extension
-psql -h <host> -U <user> -d <database> -c "CREATE EXTENSION IF NOT EXISTS vector;"
-
-# Run schema script
-psql -h <host> -U <user> -d <database> -f sql/schema.sql
-```
-</details>
-
-<details>
-<summary><b>MinIO (Docker)</b></summary>
-
-```bash
-docker run -d --name minio \
-  -p 9000:9000 -p 9001:9001 \
-  -e MINIO_ROOT_USER \
-  -e MINIO_ROOT_PASSWORD \
-  minio/minio server /data --console-address ":9001"
-
-# Visit http://localhost:9001 and create a bucket.
-# Default bucket: argus-rag-documents
-```
-</details>
-
-<details>
-<summary><b>Elasticsearch + IK Analyzer</b></summary>
-
-```bash
-docker run -d --name elasticsearch \
-  -p 9200:9200 -p 9300:9300 \
-  -e "discovery.type=single-node" \
-  -e "xpack.security.enabled=false" \
-  elasticsearch:8.x
-
-# Install IK analyzer
-docker exec -it elasticsearch bin/elasticsearch-plugin install \
-  https://github.com/medcl/elasticsearch-analysis-ik/releases/download/v8.x/elasticsearch-analysis-ik-8.x.zip
-docker restart elasticsearch
-```
-</details>
-
-### 2. Configure Environment
-
-For local development, copy `DocTrace-backend/src/main/resources/application-local.yml.example` to `application-local.yml` in the same directory. Keep keys in environment variables. For deployment, select `dev` and follow the [configuration guide](docs/configuration.md).
-
-### 3. Start Backend
-
-```bash
-# Set JDK 21
-export JAVA_HOME="/path/to/jdk-21"
-
-cd DocTrace-backend
-
-# Compile
-./mvnw clean compile
-
-# Start. The default profile is local, and the default port is 8080.
-./mvnw spring-boot:run
-
-# API docs: http://localhost:8080/doc.html
+bash <(curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/install.sh)
 ```
 
-### 4. Start Frontend
+Enter the endpoints, model names and API keys for chat and **512-dimensional embeddings**. Press Enter to generate database and MinIO credentials and a JWT signing key.
 
-```bash
-cd DocTrace-frontend
+| Browser location | First prompt | Default URL |
+| --- | --- | --- |
+| On the Linux host | `1` or Enter | http://127.0.0.1:18081 |
+| On the host computer of a Linux VM | `2` for LAN access | `http://<VM-IP>:18081` |
 
-npm install
-npm run dev
+Once DocTrace is ready, open the page and register an account. Use your chosen port if you changed the default. Option 2 listens on all IPv4 interfaces over HTTP. Use it only on a trusted network.
 
-# Visit: http://localhost:5173
-```
-
-### Administrator
-
-With the dev profile, set `ARGUS_RAG_DEV_ADMIN_PASSWORD` to explicitly create a missing administrator. No default password is provided. Existing accounts are left unchanged.
-
-<br/>
+[Linux installation guide (Chinese)](docs/linux-install.md) · [Local development](docs/local-development.en.md)
 
 ## API Overview
 

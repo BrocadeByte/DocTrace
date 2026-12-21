@@ -4,11 +4,22 @@
 
 ## 运行前
 
-- 需要 Bash、可用的 Docker Engine、支持 `docker compose up --wait --wait-timeout` 的 Compose v2、curl、OpenSSL、tar 和 flock。脚本不安装系统软件，不修改防火墙、内核参数或证书。
-- 建议从 4 核、8 GB 内存、20 GB 可用磁盘起步。这是容量建议，未做最低资源实测。已有数据库和搜索容器会额外占用内存。
+- 需要 Bash、已启动的 [Docker Engine](https://docs.docker.com/engine/install/)、支持 `docker compose up --wait --wait-timeout` 的 [Compose v2 插件](https://docs.docker.com/compose/install/linux/)，以及下方列出的命令和常用 Linux 基础工具。脚本不安装系统软件，不修改防火墙、内核参数或证书。
+- 个人试用建议从 **2 核 CPU、4 GB 内存、20 GB 可用磁盘** 起步。首次编译镜像、批量解析文档或与其他服务共用主机时，建议预留更多内存和磁盘空间。
 - 镜像内构建 Java 和 Vue。首次运行需要能访问镜像仓库、Maven、npm、Debian、GitHub、Go 模块代理和 IK 下载源。源码包不含这些依赖。
 - 准备对话和向量服务的 API Key。向量模型需支持 **512 维**，与 `sql/schema.sql` 一致。两个接口可以来自不同供应商。
 - 只在可信网络使用。安装器提供 HTTP，允许用户注册，不自动申请证书。默认仅监听本机。使用局域网选项会绑定所有 IPv4 接口，务必限制访问范围，切勿直接暴露到公网。
+
+在 Bash 中运行以下命令，检查当前用户能否访问 Docker、Compose 是否支持等待服务就绪，以及本机是否缺少工具。
+
+```bash
+docker info >/dev/null && echo "Docker 可用"
+docker compose version
+docker compose up --help | grep -E -- '--wait( |$|-timeout)'
+for tool in curl openssl tar gzip flock stat sed awk grep; do
+  command -v "$tool" >/dev/null || echo "缺少命令 $tool"
+done
+```
 
 ## 安装
 
@@ -18,7 +29,7 @@
 bash install.sh
 ```
 
-也可以在包含安装脚本的版本发布后，从 GitHub 启动。请先核对脚本来源和内容。以下命令读取 master 最新版本，下载源码时使用 GitHub 的 codeload 服务。
+也可以直接从 GitHub 启动。请先核对脚本来源和内容。以下命令读取 master 最新版本，下载源码时使用 GitHub 的 codeload 服务。
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/install.sh)
