@@ -6,8 +6,12 @@ import com.doctrace.rag.assistant.memory.AssistantShortTermMemoryMaintenanceServ
 import com.doctrace.rag.assistant.model.dto.chat.AssistantChatRequest;
 import com.doctrace.rag.assistant.model.entity.AssistantMessageEntity;
 import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
+import com.doctrace.rag.assistant.model.vo.chat.AssistantAgentResult;
+import com.doctrace.rag.assistant.model.vo.chat.AssistantChatStreamEvent;
+import com.doctrace.rag.assistant.model.vo.chat.AssistantClarification;
 import com.doctrace.rag.assistant.service.AssistantService;
 import com.doctrace.rag.common.exception.BusinessException;
+import com.doctrace.rag.qa.model.vo.AskQuestionResponse.Citation;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.session.Configuration;
 import org.junit.jupiter.api.Test;
@@ -15,6 +19,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -25,6 +31,39 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class AssistantGenerationTest {
+    @Test
+    void knowledgeAnswerPersistsStreamCitationsWithoutOverwritingClarificationOrEmptyReplies() {
+        var service = mock(AssistantService.class);
+        var agent = mock(AssistantAgentFacade.class);
+        var manager = new AssistantGenerationManager(service, mock(AssistantMessageMapper.class), agent,
+                mock(AssistantShortTermMemoryMaintenanceService.class));
+        ReflectionTestUtils.setField(manager, "limit", 1);
+        when(service.userId()).thenReturn(1L);
+        var request = new AssistantChatRequest(7L, "查政策", AssistantToolMode.KB_SEARCH, 22L);
+        var card = new AssistantClarification(UUID.randomUUID(), "ask", request.message(),
+                new AssistantClarification.Question("查哪项政策？", null, List.of(), false),
+                AssistantClarification.Status.WAITING_CONFIRMATION, null);
+        var citations = List.of(new Citation(12L, 86L, 3, "薪酬.pdf", 0.9, "调薪政策原文"));
+        var pending = new GenerationContext(1L, request, "first", 10L, 11L, null, null);
+        var resumed = new GenerationContext(1L, request, "second", 12L, 13L, card.resolve("调薪"), 11L);
+        var empty = new GenerationContext(1L, request, "third", 14L, 15L, null, null);
+        when(agent.execute(eq(1L), eq(request), any(), any(), any(), any())).thenReturn(
+                new AssistantAgentResult("请确认", List.of(), card, List.of()),
+                new AssistantAgentResult("已查到", citations),
+                AssistantAgentResult.withoutCitations("无结果"));
+        try {
+            manager.sync(() -> pending);
+            verify(service).finish(pending, "COMPLETED", "请确认", null, card);
+            var event = AssistantChatStreamEvent.finish(manager.sync(() -> resumed));
+            assertThat(event.citations()).isEqualTo(citations);
+            verify(service).finish(resumed, "COMPLETED", "已查到", null, Map.of("citations", event.citations()));
+            manager.sync(() -> empty);
+            verify(service).finish(empty, "COMPLETED", "无结果", null, null);
+        } finally {
+            manager.shutdown();
+        }
+    }
+
     @Test
     void mapperXmlLoads() throws Exception {
         var config = new Configuration();

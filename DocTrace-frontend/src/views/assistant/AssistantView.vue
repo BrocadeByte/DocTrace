@@ -18,7 +18,6 @@ import {
 } from '@/api/assistant'
 import type {
   AssistantChatStreamEvent,
-  AssistantClarification,
   ConfirmationChoice,
   AssistantCitationItem,
   AssistantMessageItem,
@@ -90,26 +89,30 @@ function localId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
-function readCard(m: AssistantMessageItem): AssistantClarification | null {
-  if (m.role !== 'ASSISTANT' || !m.structuredPayload) return null
+function readMessageExtras(m: AssistantMessageItem): Pick<UiAssistantMessage,
+  'clarification' | 'citations' | 'webCitations' | 'webSearchEnabled'> {
+  if (m.role !== 'ASSISTANT' || !m.structuredPayload) return {}
   try {
-    const card = JSON.parse(m.structuredPayload) as AssistantClarification
-    if (card?.runId && card.prompt?.question && Array.isArray(card.prompt.options)) return card
+    const payload = JSON.parse(m.structuredPayload)
+    if (payload?.runId && payload.prompt?.question && Array.isArray(payload.prompt.options)) {
+      return { clarification: payload }
+    }
+    if (m.toolMode === 'KB_SEARCH' && Array.isArray(payload?.citations)) {
+      return { citations: payload.citations.filter((c: AssistantCitationItem) =>
+        typeof c?.fileName === 'string' && (c.documentId === null || Number.isSafeInteger(c.documentId))
+          && (c.snippet == null || typeof c.snippet === 'string')) }
+    }
+    if (m.toolMode === 'CHAT') {
+      return { webSearchEnabled: payload?.webSearchEnabled === true,
+        webCitations: Array.isArray(payload?.webCitations) ? payload.webCitations : [] }
+    }
   } catch (err) {
-    console.warn('无法读取历史确认卡片', err)
+    console.warn('无法读取历史消息附加信息', err)
   }
-  return null
+  return {}
 }
 
 function toUi(m: AssistantMessageItem): UiAssistantMessage {
-  let web: Pick<UiAssistantMessage, 'webCitations' | 'webSearchEnabled'> = {}
-  if (m.role === 'ASSISTANT' && m.structuredPayload && m.toolMode === 'CHAT') {
-    try {
-      const payload = JSON.parse(m.structuredPayload)
-      web = { webSearchEnabled: payload?.webSearchEnabled === true,
-        webCitations: Array.isArray(payload?.webCitations) ? payload.webCitations : [] }
-    } catch { /* 兼容旧消息 */ }
-  }
   return {
     localId: `srv-${m.messageId}`,
     messageId: m.messageId,
@@ -119,8 +122,7 @@ function toUi(m: AssistantMessageItem): UiAssistantMessage {
     streaming: m.status === 'GENERATING',
     failed: ['FAILED','INTERRUPTED','STOPPED'].includes(m.status ?? ''),
     failureMessage: m.errorMessage,
-    ...web,
-    clarification: readCard(m),
+    ...readMessageExtras(m),
     role: m.role,
     content: m.content ?? '',
     toolMode: m.toolMode,
@@ -437,11 +439,8 @@ function handleStarterPick(prompt: string, starterMode: AssistantToolMode) {
 const previewVisible = ref(false)
 const previewDocument = ref<DocumentItem | null>(null)
 
-function openCitation(c: AssistantCitationItem) {
-  if (c.documentId === null) return
-  // Use currently selected group as best guess — KB_SEARCH tracks it precisely
-  const groupId = selectedGroupId.value
-  if (groupId === null) return
+function openCitation(c: AssistantCitationItem, groupId: number | null) {
+  if (c.documentId == null || groupId == null) return
   const idx = c.fileName.lastIndexOf('.')
   const ext = idx >= 0 ? c.fileName.slice(idx + 1).toLowerCase() : null
   previewDocument.value = {

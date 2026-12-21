@@ -15,7 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:mode': [mode: AssistantToolMode]
-  'inspect-citation': [citation: AssistantCitationItem]
+  'inspect-citation': [citation: AssistantCitationItem, groupId: number | null]
   retry: []
   resolve: [message: UiAssistantMessage, choice: ConfirmationChoice]
 }>()
@@ -93,7 +93,7 @@ watch(
           :can-retry="index === messages.length - 1 && !waiting"
           :key="m.localId"
           :message="m"
-          @inspect-citation="(c) => emit('inspect-citation', c)"
+          @inspect-citation="(c) => emit('inspect-citation', c, m.groupId)"
           @retry="emit('retry')"
           @resolve="choice => emit('resolve', m, choice)"
         />

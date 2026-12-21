@@ -2,6 +2,7 @@ package com.doctrace.rag.assistant.agent;
 
 import com.doctrace.rag.assistant.model.vo.tool.KnowledgeBaseSearchToolResponse;
 import com.doctrace.rag.common.exception.BusinessException;
+import com.doctrace.rag.qa.model.vo.AskQuestionResponse.Citation;
 import com.doctrace.rag.qa.rag.RetrievalStatus;
 import com.doctrace.rag.qa.service.QaRetrievalService;
 import lombok.extern.slf4j.Slf4j;
@@ -13,8 +14,10 @@ import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 知识库检索工具。
@@ -28,6 +31,7 @@ public class AssistantKnowledgeBaseTool {
     public static final String TOOL_NAME = "knowledgeBaseSearch";
     public static final String GROUP_ID_CONTEXT_KEY = "groupId";
     public static final String RESULT_HOLDER_CONTEXT_KEY = "knowledgeBaseToolResultHolder";
+    private static final int SNIPPET_LIMIT = 400;
 
     private final QaRetrievalService qaRetrievalService;
 
@@ -62,7 +66,8 @@ public class AssistantKnowledgeBaseTool {
         try {
             var result = qaRetrievalService.retrieveEvidence(groupId, requireQuery(query));
             var response = toResponse(result);
-            resultHolder.complete(result.bundle().status(), result.citations());
+            // 摘录仅用于展示和历史回看，避免向模型重复发送已有的证据正文。
+            resultHolder.complete(result.bundle().status(), snapshotCitations(response));
             return response;
         } catch (RuntimeException ex) {
             // 框架可能把工具异常写入模型上下文，在这里截断，不回传服务商报错或密钥。
@@ -70,6 +75,28 @@ public class AssistantKnowledgeBaseTool {
             log.warn("知识库工具执行异常 groupId={} type={}", groupId, ex.getClass().getSimpleName());
             return stopped(RetrievalStatus.RETRIEVAL_FAILED.name(), RetrievalStatus.RETRIEVAL_FAILED.message());
         }
+    }
+
+    private List<Citation> snapshotCitations(KnowledgeBaseSearchToolResponse response) {
+        var byChunk = new HashMap<Long, KnowledgeBaseSearchToolResponse.Evidence>();
+        for (var evidence : response.evidences()) {
+            if (evidence.chunkId() != null) byChunk.putIfAbsent(evidence.chunkId(), evidence);
+        }
+        return response.citations().stream().map(citation -> {
+            var evidence = byChunk.get(citation.chunkId());
+            if (evidence == null || !Objects.equals(citation.documentId(), evidence.documentId())
+                    || !StringUtils.hasText(evidence.snippet())) {
+                return citation;
+            }
+            String text = evidence.snippet().strip();
+            String header = "文件名：" + evidence.fileName() + "\n";
+            if (text.startsWith(header)) text = text.substring(header.length()).strip();
+            if (text.codePointCount(0, text.length()) > SNIPPET_LIMIT) {
+                text = text.substring(0, text.offsetByCodePoints(0, SNIPPET_LIMIT - 1)) + "…";
+            }
+            return new Citation(citation.documentId(), citation.chunkId(), citation.chunkIndex(),
+                    citation.fileName(), citation.score(), text);
+        }).toList();
     }
 
     private KnowledgeBaseSearchToolResponse stopped(String code, String message) {

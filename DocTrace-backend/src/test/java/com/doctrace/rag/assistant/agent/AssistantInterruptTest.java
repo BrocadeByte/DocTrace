@@ -15,6 +15,7 @@ import com.doctrace.rag.common.exception.BusinessException;
 import com.doctrace.rag.qa.rag.RetrievedEvidenceBundle;
 import com.doctrace.rag.qa.rag.RetrievalStatus;
 import com.doctrace.rag.qa.service.QaRetrievalService;
+import com.doctrace.rag.qa.support.CitationAssembler;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -25,6 +26,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.document.Document;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.FileSystemResource;
@@ -34,6 +36,7 @@ import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -85,9 +88,38 @@ class AssistantInterruptTest {
             prompts.add(inv.getArgument(0));
             return replies[step.getAndIncrement()];
         });
+        var docs = List.of(new Document("文件名：薪酬.pdf\n公司调薪政策",
+                Map.of("documentId", 12L, "chunkId", 86L, "chunkIndex", 3, "fileName", "薪酬.pdf")));
         when(retrieval.retrieveEvidence(7L, "公司调薪政策")).thenReturn(
                 new QaRetrievalService.QaRetrievalResult(new RetrievedEvidenceBundle(
-                        List.of(new org.springframework.ai.document.Document("公司调薪政策")), null, "按证据回答"), List.of()));
+                        docs, null, "按证据回答"), new CitationAssembler().assembleDocuments(docs)));
+    }
+
+    @Test
+    void citationSnapshotMatchesFirstHitPerFileAndTruncatesAtCodePointBoundary() {
+        script(response(search()), response());
+        var docs = List.of(
+                new Document("甲".repeat(398) + "🌊后续",
+                        Map.of("documentId", 1L, "chunkId", 11L, "fileName", "A.pdf")),
+                new Document("同一文件的另一切片",
+                        Map.of("documentId", 1L, "chunkId", 12L, "fileName", "A.pdf")),
+                new Document("文件名：B.pdf\n第二份材料",
+                        Map.of("documentId", 2L, "chunkId", 21L, "fileName", "B.pdf")));
+        var citations = new CitationAssembler().assembleDocuments(docs);
+        when(retrieval.retrieveEvidence(7L, "公司调薪政策")).thenReturn(
+                new QaRetrievalService.QaRetrievalResult(new RetrievedEvidenceBundle(docs, null, "按证据回答"), citations));
+        var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, delta -> {});
+        assertThat(result.citations()).extracting(c -> c.snippet())
+                .containsExactly("甲".repeat(398) + "🌊…", "第二份材料");
+        assertThat(citations).allMatch(c -> c.snippet() == null);
+    }
+
+    @Test
+    void noKnowledgeSearchMeansNoCitations() {
+        script(response());
+        var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, delta -> {});
+        assertThat(result.citations()).isEmpty();
+        verifyNoInteractions(retrieval);
     }
 
     @Test
@@ -228,6 +260,10 @@ class AssistantInterruptTest {
         var deltas = new ArrayList<String>();
         var resume = new AssistantChatRequest(101L, "调薪", AssistantToolMode.KB_SEARCH, 7L);
         var result = agent(store).execute(1L, resume, answer, deltas::add);
+        assertThat(result.citations()).singleElement().satisfies(c -> {
+            assertThat(c.chunkId()).isEqualTo(86L);
+            assertThat(c.snippet()).isEqualTo("公司调薪政策");
+        });
         assertThat(result.reply()).isEqualTo("已查询调薪政策");
         assertThat(prompts).hasSize(3);
         assertThat(prompts.get(1).getInstructions()).anySatisfy(message ->

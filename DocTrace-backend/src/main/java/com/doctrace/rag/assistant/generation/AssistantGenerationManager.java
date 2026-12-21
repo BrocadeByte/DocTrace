@@ -3,6 +3,7 @@ package com.doctrace.rag.assistant.generation;
 import com.doctrace.rag.assistant.agent.AssistantAgentFacade;
 import com.doctrace.rag.assistant.mapper.AssistantMessageMapper;
 import com.doctrace.rag.assistant.memory.AssistantShortTermMemoryMaintenanceService;
+import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
 import com.doctrace.rag.assistant.model.vo.chat.*;
 import com.doctrace.rag.assistant.service.AssistantService;
 import com.doctrace.rag.common.exception.BusinessException;
@@ -142,6 +143,9 @@ public class AssistantGenerationManager {
                 if (payload == null && r.webSearchEnabled()) {
                     payload = Map.of("webSearchEnabled", true,
                             "webCitations", response == null ? List.of() : response.webCitations());
+                } else if (payload == null && r.toolMode() == AssistantToolMode.KB_SEARCH
+                        && response != null && !response.citations().isEmpty()) {
+                    payload = Map.of("citations", response.citations());
                 }
                 service.finish(c, status, text, error, payload);
             } catch (RuntimeException ex) {

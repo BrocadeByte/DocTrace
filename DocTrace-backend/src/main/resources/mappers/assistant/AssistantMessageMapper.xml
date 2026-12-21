@@ -119,7 +119,20 @@
         ))
     </sql>
     <select id="selectHistory" resultMap="assistantMessageEntityMap">
-        select * from assistant_messages where session_id=#{sessionId} order by id desc limit #{limit}
+        select m.id, m.session_id, m.role, m.tool_mode, m.group_id, m.content, m.created_at,
+               m.status, m.run_id, m.parent_message_id, m.error_message,
+               <!-- 退出群组后仍可回看自己的对话，但不再返回该库的引用及原文摘录。 -->
+               case when m.tool_mode = 'KB_SEARCH' and m.structured_payload -> 'citations' is not null
+                         and not exists (
+                             select 1 from group_memberships gm
+                             join groups g on g.id = gm.group_id and g.status = 'ACTIVE'
+                             where gm.group_id = m.group_id and gm.user_id = s.user_id
+                         )
+                    then null else m.structured_payload end as structured_payload
+        from assistant_messages m
+        join assistant_sessions s on s.id = m.session_id
+        where m.session_id = #{sessionId}
+        order by m.id desc limit #{limit}
     </select>
     <select id="generating" resultType="boolean">
         select exists(select 1 from assistant_messages where session_id=#{session} and role='ASSISTANT' and status='GENERATING')

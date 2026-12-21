@@ -33,95 +33,49 @@ function tagClass(fileName: string): string {
 </script>
 
 <template>
-  <div class="citebar">
-    <div class="citebar__head">
-      <span class="citebar__title">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-        </svg>
-        <strong>引用证据</strong>
-        <span class="citebar__count">{{ citations.length }}</span>
-      </span>
-    </div>
-
-    <div class="citebar__grid">
+  <ol class="citebar">
+    <li v-for="(c, idx) in citations" :key="`${c.documentId ?? 'x'}-${c.chunkId ?? idx}`">
       <button
-        v-for="(c, idx) in citations"
-        :key="`${c.documentId ?? 'x'}-${c.chunkId ?? idx}`"
         class="citebar__chip"
         type="button"
-        :disabled="c.documentId === null"
-        @click="c.documentId !== null && emit('inspect', c)"
+        :disabled="c.documentId == null"
+        :title="c.documentId == null ? '文档不可用' : '预览文档 ' + c.fileName"
+        @click="emit('inspect', c)"
       >
         <span class="citebar__chip-no">{{ String(idx + 1).padStart(2, '0') }}</span>
         <span class="citebar__chip-tag" :class="tagClass(c.fileName)">{{ fileTag(c.fileName) }}</span>
         <span class="citebar__chip-name" :title="c.fileName">{{ c.fileName }}</span>
-        <span class="citebar__chip-score">{{ formatScore(c.score) }}</span>
+        <span class="citebar__chip-score" title="检索相关度">{{ formatScore(c.score) }}</span>
         <svg class="citebar__chip-arrow" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
           <line x1="7" y1="17" x2="17" y2="7" />
           <polyline points="7 7 17 7 17 17" />
         </svg>
       </button>
-    </div>
-  </div>
+      <p v-if="c.snippet" class="citebar__snippet">{{ c.snippet }}</p>
+    </li>
+  </ol>
 </template>
 
 <style scoped>
 .citebar {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px dashed rgba(15, 23, 42, 0.1);
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
 }
 
-.citebar__head {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  margin-bottom: 10px;
-  padding-left: 2px;
+.citebar li + li {
+  margin-top: 12px;
 }
 
-.citebar__eyebrow {
-  font-family: 'Poppins', sans-serif;
-  font-size: 0.66rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--brand-primary);
-}
-
-.citebar__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.citebar__snippet {
+  margin: 6px 0 0 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-default);
   font-size: 0.82rem;
+  line-height: 1.65;
   color: var(--text-secondary);
-}
-
-.citebar__title svg {
-  color: var(--brand-primary);
-}
-
-.citebar__title strong {
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.citebar__count {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  background: rgba(148, 163, 184, 0.14);
-  padding: 1px 7px;
-  border-radius: 100px;
-}
-
-.citebar__grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .citebar__chip {
