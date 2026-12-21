@@ -169,7 +169,8 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   backdrop-filter: blur(4px);
 }
 .el-dialog:not(.document-reader-dialog), .el-overlay .el-message-box {
-  max-width: calc(100vw - 32px);
+  flex-direction: column;
+  max-height: calc(100dvh - 36px);
   padding: 0;
   border-radius: 18px;
   border: 1px solid #ffffffa6;
@@ -178,8 +179,11 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
 }
 .el-dialog:not(.document-reader-dialog) {
   display: flex;
-  flex-direction: column;
-  max-height: calc(100dvh - 36px);
+  max-width: calc(100vw - 32px);
+}
+/* 确认框沿用 Element Plus 的宽度上限和遮罩内边距。 */
+.el-overlay .el-message-box {
+  display: inline-flex;
 }
 .el-dialog:not(.document-reader-dialog) .el-dialog__header,
 .el-message-box .el-message-box__header {
@@ -219,6 +223,10 @@ button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {
   display:grid; place-items:center;
 }
 .el-dialog__headerbtn:hover, .el-message-box__headerbtn:hover { background:var(--surface-muted); }
+.el-message-box .el-message-box__status {
+  flex: none;
+  align-self: flex-start;
+}
 .el-message-box__message { overflow-wrap:anywhere; }
 .el-message.el-message { max-width:calc(100vw - 28px); border-radius:12px; background:white; border:1px solid var(--border-default); box-shadow:var(--shadow-lg); padding:14px 18px; gap:4px; }
 .el-message .el-message__content { color:var(--text-primary); line-height:1.5; }

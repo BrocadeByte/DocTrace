@@ -330,6 +330,7 @@ async function copyGroupCode(code: string) {
 /* Manage sections */
 .manage-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -607,5 +608,9 @@ async function copyGroupCode(code: string) {
 @media(max-width:560px) {
   .info-bar__value-wrap code { word-break:break-all; font-size:13px; font-weight:500; }
   .section-tab { padding:7px 9px; }
+}
+@media (max-width: 380px) {
+  .invite-row { flex-direction: column; }
+  .form-input { flex: none; }
 }
 </style>
