@@ -1,0 +1,105 @@
+# Linux 单机部署
+
+适合在自己的 Linux 主机或虚拟机上体验 DocTrace。使用 Docker Compose 单独运行 Nginx、应用后端、PostgreSQL + pgvector、Elasticsearch + IK 和 MinIO。宿主机只映射网页端口，前端和 API 同源，Nginx 为 SSE 关闭代理缓冲。
+
+## 运行前
+
+- 需要 Bash、可用的 Docker Engine、支持 `docker compose up --wait --wait-timeout` 的 Compose v2、curl、OpenSSL、tar 和 flock。脚本不安装系统软件，不修改防火墙、内核参数或证书。
+- 建议从 4 核、8 GB 内存、20 GB 可用磁盘起步。这是容量建议，未做最低资源实测。已有数据库和搜索容器会额外占用内存。
+- 镜像内构建 Java 和 Vue。首次运行需要能访问镜像仓库、Maven、npm、Debian、GitHub、Go 模块代理和 IK 下载源。源码包不含这些依赖。
+- 准备对话和向量服务的 API Key。向量模型需支持 **512 维**，与 `sql/schema.sql` 一致。两个接口可以来自不同供应商。
+- 只在可信网络使用。安装器提供 HTTP，允许用户注册，不自动申请证书。默认仅监听本机。使用局域网选项会绑定所有 IPv4 接口，务必限制访问范围，切勿直接暴露到公网。
+
+## 安装
+
+在源码根目录执行以下命令。
+
+```bash
+bash install.sh
+```
+
+也可以在包含安装脚本的版本发布后，从 GitHub 启动。请先核对脚本来源和内容。以下命令读取 master 最新版本，下载源码时使用 GitHub 的 codeload 服务。
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/install.sh)
+```
+
+root 默认使用 `/opt/doctrace`，普通用户使用 `$HOME/.local/share/doctrace`。可在首次运行前指定独立空目录，例如 `DOCTRACE_HOME=/srv/doctrace bash install.sh`。后续用同一个 Linux 用户和安装目录管理。
+
+| 步骤 | 填写内容 |
+| --- | --- |
+| 访问范围 | 本机选 1。从宿主机访问虚拟机选 2。默认端口 18081 |
+| 对话模型 | 选 1 填 OpenAI 兼容服务的根地址、模型名和 Key，或选 2 使用 DashScope 原生接口 |
+| 向量模型 | 默认使用 DashScope 兼容接口与 text-embedding-v3，填写该服务的 Key。其他服务可调整 URL、路径和模型名 |
+| 视觉模型 | 默认关闭图片解析。可复用具备图片理解能力的对话模型，也可单独填写兼容接口 |
+| 联网搜索 | 默认关闭，选 2 后输入 You.com Key |
+| 本机服务凭据 | 数据库用户名、密码、MinIO 用户名、密码和 JWT 签名密钥逐项填写。每项按回车都能独立随机生成 |
+| 确认 | 回车开始部署，选 2 取消 |
+
+OpenAI 兼容对话服务默认请求 `/v1/chat/completions`。向量接口默认请求 `/v1/embeddings`。安装器会移除基础地址末尾的 `/v1`，向量接口若有自定义路径请单独填写。容器里的 localhost 指向容器自身。使用本机模型时请提供容器能访问的地址。
+
+密钥隐藏输入，安装器不把它们写入源码或命令行。配置文件采用单引号格式，不支持单引号、反斜杠及控制字符。自定义密码至少 12 位，JWT 密钥至少 32 位，建议直接回车使用 OpenSSL 生成。供应商 API Key 无法随机生成。它们和用户提供的 API Key 会以明文保存至安装目录中的 `secrets.env`，权限 600。Docker 管理员可以读取容器环境变量。请安全备份配置，不要提交、截图或分享完整配置和日志。
+
+### 统一配置文件
+
+启动时脚本用 Docker Compose 的 `--env-file` 读取 `secrets.env`，按需传给对应服务。文件使用 `变量名='值'` 格式，无需手动 export。重复运行不会重新生成。不要用 `docker compose config` 输出完整配置。
+
+| 变量 | 用途 |
+| --- | --- |
+| `DT_DB_USER`、`DT_DB_PASSWORD` | PostgreSQL 初始化和后端连接共用。已有数据卷时仅编辑文件不会修改数据库内的账号密码 |
+| `DT_ACCESS`、`DT_SECRET` | MinIO 账号和密码，后端使用同一对值 |
+| `DT_JWT` | 后端签名密钥，变更会使已签发的访问令牌失效 |
+| `DT_CHAT_KEY`、`DT_DASH_KEY` | 分别用于 OpenAI 兼容和 DashScope 原生接口，只填所选接口 |
+| `DT_EMBED_KEY` | 向量服务 |
+| `DT_VISION_KEY`、`DT_WEB_KEY` | 仅启用独立视觉服务或联网搜索时填写对应项 |
+
+## 从宿主机访问虚拟机
+
+第一步直接回车会选择仅本机访问。此时安装器可以在虚拟机内通过健康检查，宿主机无法直接访问。要从 Windows 浏览器访问，请选 2，使用虚拟机网卡的 IPv4 地址和网页端口。Nginx 会将 `/api/` 请求转发到 `backend:8080`，无需另外映射后端端口。
+
+已有安装可以通过以下命令检查绑定。若显示 `127.0.0.1` 且需要局域网访问，在可信网络中将 `secrets.env` 里的 `DT_BIND` 改为 `'0.0.0.0'`，保留原端口，然后运行启动命令。此设置会监听所有 IPv4 网卡。
+
+```bash
+cd /opt/doctrace
+grep -E '^DT_(BIND|PORT)=' secrets.env
+# 按需编辑 secrets.env 后应用配置
+bash install.sh start
+```
+
+## 旧版 MinIO 拉取失败
+
+[MinIO 社区版](https://github.com/minio/minio#source-only-distribution) 已改为源码分发，上游仓库已归档。新版在容器中按[官方发布标签](https://github.com/minio/minio/releases/tag/RELEASE.2025-10-15T17-29-55Z)编译，无需宿主机安装 Go。首次构建会增加时间和磁盘占用。生产使用前请评估归档项目的维护风险。
+
+若旧版安装因拉取 `minio/minio` 失败，在**新版解压目录**执行 `bash install.sh repair-storage`。请使用原安装用户和原安装目录设置。命令备份原 Compose 文件，只替换已知的旧镜像行，复用原密钥文件和卷并重新启动。已有自定义镜像时不会自动替换。此命令针对首次部署失败，已有业务数据时请先备份并评估升级兼容性。
+
+## 旧安装提示找不到 session-memory-update.st
+
+初版压缩包中有些文件的修改时间为 1970 年。Maven 可能在打包成功的同时跳过提示词模板和 MyBatis 映射。新版 Linux 构建会在镜像内刷新资源时间并校验最终 JAR。旧安装需要更新实际构建目录下的 Dockerfile，单独替换解压目录不会更新已保存的源码。以下命令在新版源码根目录执行，示例使用 root 默认安装路径。
+
+```bash
+cp deploy/linux/backend.Dockerfile /opt/doctrace/app/DocTrace-backend/Dockerfile.linux
+bash /opt/doctrace/install.sh start
+```
+
+## 管理及验收
+
+以下命令使用 root 的默认安装目录。
+
+```bash
+cd /opt/doctrace
+bash install.sh status
+bash install.sh logs
+bash install.sh stop
+bash install.sh start
+bash install.sh restart
+```
+
+- `logs` 持续跟踪日志，按 Ctrl+C 退出。`stop` 保留数据卷。需要更换模型时，编辑 `secrets.env` 后运行 `bash install.sh start`，Compose 会按配置差异重建相关容器。不要随意修改数据库或存储密码。
+- 重复安装复用保存的源码、配置和数据，不会自动拉取最新版。使用 `doctrace` 作为项目名，三个命名卷分别保存数据库、索引和原文件。首次初始化仅对空数据库卷导入 SQL。不要对有数据的部署执行 `down -v`。
+- 安装器会验证首页和未登录时的 API 响应，不会主动调用付费模型。打开首页注册普通账号，建组后上传小型 Markdown 文档，等到「就绪」再提问并核对引用。没有默认管理员密码。
+- 若搜索服务失败，检查 IK 下载日志和 `sysctl vm.max_map_count`。若页面能打开但上传失败，检查向量地址、Key、模型维度及存储服务。若问答失败，请核对对话服务的基础地址和模型名。
+- 上传资料前确认模型供应商的数据处理要求。关闭视觉解析仍会向配置的服务发送向量化文本和问答上下文。
+
+## 开发者自测
+
+在仓库根目录运行 `bash deploy/linux/test-install.sh`。测试用模拟 Docker、临时数据和虚拟密钥检查交互分支，不下载依赖。完整的镜像构建与服务联调需要真实 Linux Docker 环境。

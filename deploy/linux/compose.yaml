@@ -1,0 +1,113 @@
+# 入口只发布 Nginx。存储服务彼此通过 Compose 网络访问，不占用宿主机的中间件端口。
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DT_DB_USER:?required}
+      POSTGRES_DB: doctrace
+      POSTGRES_PASSWORD: ${DT_DB_PASSWORD:?missing database password}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d doctrace && psql -U $${POSTGRES_USER} -d doctrace -c 'SELECT 1 FROM qa_record_citations LIMIT 0'"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  search:
+    build: ./DocTrace-backend/deploy/images/elasticsearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - elastic:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=3s' | grep -Eq '\"status\"[ ]*:[ ]*\"(yellow|green)\"'"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+
+  storage:
+    build: ./DocTrace-backend/deploy/images/minio
+    command: server /data
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${DT_ACCESS:?missing storage user}
+      MINIO_ROOT_PASSWORD: ${DT_SECRET:?missing storage password}
+    volumes:
+      - objects:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    build:
+      context: ./DocTrace-backend
+      dockerfile: Dockerfile.linux
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      search:
+        condition: service_healthy
+      storage:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      SERVER_PORT: "8080"
+      LOGGING_LEVEL_COM_DOCTRACE_RAG: INFO
+      DB_URL: jdbc:postgresql://db:5432/doctrace
+      DB_USERNAME: ${DT_DB_USER:?required}
+      DB_PASSWORD: ${DT_DB_PASSWORD:?required}
+      ES_HOST: search
+      MINIO_ENDPOINT: http://storage:9000
+      MINIO_ACCESS_KEY: ${DT_ACCESS:?required}
+      MINIO_SECRET_KEY: ${DT_SECRET:?required}
+      MINIO_BUCKET: doctrace-documents
+      ARGUS_RAG_JWT_SECRET: ${DT_JWT:?required}
+      REFRESH_COOKIE_SECURE: "false"
+      CHAT_PROVIDER: ${DT_PROVIDER:?required}
+      CHAT_BASE_URL: ${DT_CHAT_URL:?required}
+      CHAT_MODEL: ${DT_CHAT_MODEL:?required}
+      CHAT_API_KEY: ${DT_CHAT_KEY:-}
+      DASHSCOPE_API_KEY: ${DT_DASH_KEY:-}
+      DASHSCOPE_BASE_URL: ${DT_DASH_URL:?required}
+      EMBEDDING_BASE_URL: ${DT_EMBED_URL:?required}
+      EMBEDDING_PATH: ${DT_EMBED_PATH:?required}
+      EMBEDDING_MODEL: ${DT_EMBED_MODEL:?required}
+      EMBEDDING_API_KEY: ${DT_EMBED_KEY:?required}
+      EMBEDDING_DIMENSIONS: "512"
+      DOCUMENT_VISION_ENABLED: ${DT_VISION_ENABLED:?required}
+      DOCUMENT_VISION_MODEL: ${DT_VISION_MODEL:-}
+      DOCUMENT_VISION_BASE_URL: ${DT_VISION_URL:-}
+      DOCUMENT_VISION_API_KEY: ${DT_VISION_KEY:-}
+      YOUCOM_ENABLED: ${DT_WEB_ENABLED:?required}
+      YOUCOM_API_KEY: ${DT_WEB_KEY:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health | grep -q 'UP'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  web:
+    build:
+      context: ./DocTrace-frontend
+      dockerfile: Dockerfile.linux
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${DT_BIND:?required}:${DT_PORT:?required}:80"
+
+volumes:
+  postgres:
+  elastic:
+  objects:

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# 本地模拟测试，不运行 Docker、不访问网络，不使用本机凭据。
+set -eu
+cd "$(dirname "$0")/../.."
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export DOCTRACE_HOME="$tmp/demo"
+mkdir -p "$DOCTRACE_HOME"
+cp install.sh "$tmp/install.sh"
+run() (
+  source ./install.sh "$1"
+  # Git Bash 下也能测试非特权流程，生产入口仍从 /dev/tty 读取。
+  open_terminal() { exec 3<&0; }
+  uname() { echo Linux; }
+  # 模拟 Docker 网桥排在虚拟机网卡之前，避免将网桥地址提示给宿主机。
+  ip() {
+    echo '2: docker0 inet 172.17.0.1/16 scope global docker0'
+    echo '3: ens33 inet 192.0.2.15/24 scope global ens33'
+  }
+  stat() { if [[ $3 == */secrets.env ]]; then echo 600; else echo 700; fi; }
+  flock() { :; }
+  docker() {
+    case "$*" in
+      'compose up --help') echo --wait-timeout ;;
+      'volume inspect '*) return 1 ;;
+      'volume ls '*) if [[ ${busy:-0} == 1 ]]; then echo doctrace_postgres; fi ;;
+      *' up -d '*) if [[ ${fail:-0} == 1 ]]; then return 1; fi ;;
+    esac
+  }
+  curl() {
+    case "$*" in
+      *'/api/auth/me') echo 401 ;;
+      *'--noproxy '*) echo '<div id="app"></div>' ;;
+      *) exit 2 ;;
+    esac
+  }
+  main "$@"
+)
+# 让子进程真实执行 set -e，检查失败状态。
+reject() {
+  set +e
+  run install >"$tmp/err" 2>&1
+  code=$?
+  set -e
+  [[ $code -ne 0 ]]
+}
+busy=1 reject </dev/null
+grep -q '数据卷' "$tmp/err"
+reject <<< $'1\n\n1\nhttps://example.org\nmodel'
+[[ ! -f $DOCTRACE_HOME/secrets.env ]]
+inputs=$'2\n99999\n18089\n1\nhttps://chat.example.org/v1/\nexample-model\ntest-$#-abc\nhttps://embed.example.org/v1\n\n\nembed-example\n3\nhttps://vision.example.org/v1\nvision-model\nvision-example\n2\nsearch-example\n\n\n\n\n'
+run install <<< "$inputs"$'\n2' >"$tmp/cancel" 2>&1
+[[ ! -e $DOCTRACE_HOME/secrets.env ]]
+fail=1 reject <<< "$inputs"$'\n1'
+grep -q '部署未完成' "$tmp/err"
+cfgfile="$DOCTRACE_HOME/secrets.env"
+grep -Eq "^DT_DB_USER='dt_[0-9a-f]{16}'$" "$cfgfile"
+grep -Eq "^DT_ACCESS='[0-9a-f]{20}'$" "$cfgfile"
+grep -Eq "^DT_JWT='[0-9a-f]{64}'$" "$cfgfile"
+for name in DT_DB_PASSWORD DT_SECRET; do
+  grep -Eq "^$name='[0-9a-f]{48}'$" "$cfgfile"
+done
+grep -Fq "DT_CHAT_URL='https://chat.example.org'" "$cfgfile"
+grep -Fq "DT_CHAT_KEY='test-\$#-abc'" "$cfgfile"
+grep -Fq "DT_EMBED_URL='https://embed.example.org'" "$cfgfile"
+grep -q "DT_VISION_ENABLED='true'" "$cfgfile"
+grep -q "DT_WEB_ENABLED='true'" "$cfgfile"
+grep -q "DT_PORT='18089'" "$cfgfile"
+[[ -z $(find "$DOCTRACE_HOME/app" -name 'application-local.*' -o -name '.env*') ]]
+[[ -f "$DOCTRACE_HOME/app/sql/schema.sql" && -f "$DOCTRACE_HOME/app/DocTrace-frontend/nginx.conf" ]]
+cp "$cfgfile" "$tmp/before"
+run install </dev/null >"$tmp/retry" 2>&1
+cmp "$tmp/before" "$cfgfile"
+grep -q '已就绪' "$tmp/retry"
+grep -Fq 'http://192.0.2.15:18089' "$tmp/retry"
+if grep -Fq 'http://172.17.0.1' "$tmp/retry"; then exit 1; fi
+if grep -Fq 'test-$#-abc' "$tmp/err"; then exit 1; fi
+# 首次安装、旧包迁移和重复修复均不得依赖本机缓存的 MinIO 镜像。
+recipe="$DOCTRACE_HOME/app/DocTrace-backend/deploy/images/minio/Dockerfile"
+file="$DOCTRACE_HOME/app/compose.yaml"
+cmp "$recipe" DocTrace-backend/deploy/images/minio/Dockerfile
+grep -Fq 'build: ./DocTrace-backend/deploy/images/minio' "$file"
+sed -i 's|build: ./DocTrace-backend/deploy/images/minio|image: minio/minio:RELEASE.2025-09-07T16-13-09Z|' "$file"
+mv "$recipe" "$tmp/recipe"
+run repair-storage </dev/null >"$tmp/repair" 2>&1
+run repair-storage </dev/null >>"$tmp/repair" 2>&1
+cmp "$recipe" "$tmp/recipe"
+cmp "$file" deploy/linux/compose.yaml
+cmp "$tmp/before" "$cfgfile"
+export DOCTRACE_HOME="$tmp/other"
+mkdir -p "$DOCTRACE_HOME"
+run install <<< $'\n\n2\n\n\ndash-example\n\n\n\nembed-example\n\n\nbad-name\ndemo_user\ncustom-db-example\nstorage_user\ncustom-storage-example\ntoo-short\nexample-only-32-or-more-characters-here\n1' >"$tmp/dash" 2>&1
+grep -q "DT_DASH_KEY='dash-example'" "$DOCTRACE_HOME/secrets.env"
+grep -q "DT_VISION_ENABLED='false'" "$DOCTRACE_HOME/secrets.env"
+grep -q "DT_BIND='127.0.0.1'" "$DOCTRACE_HOME/secrets.env"
+grep -Fq '仅本机访问  http://127.0.0.1:18081' "$tmp/dash"
+if grep -Fq '局域网候选地址' "$tmp/dash"; then exit 1; fi
+cfgfile="$DOCTRACE_HOME/secrets.env"
+grep -q "DT_DB_USER='demo_user'" "$cfgfile"
+grep -q "DT_DB_PASSWORD='custom-db-example'" "$cfgfile"
+grep -q "DT_ACCESS='storage_user'" "$cfgfile"
+grep -q "DT_SECRET='custom-storage-example'" "$cfgfile"
+grep -q "DT_JWT='example-only-32-or-more-characters-here'" "$cfgfile"
+if grep -Eq 'custom-db-example|custom-storage-example|example-only-32|dash-example' "$tmp/dash"; then exit 1; fi
+echo 'PASS: access modes, storage migration, random and custom credentials, providers, ports, URL normalization, optional features, cancellation, credential isolation, build inputs, retry and volume protection'

@@ -1,0 +1,385 @@
+#!/usr/bin/env bash
+# DocTrace 单机安装。用 bash 执行，交互始终从终端读取，凭据不进入命令行。
+set +x
+set -Eeuo pipefail
+umask 077
+
+die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+info() { printf '\n==> %s\n' "$*"; }
+base=/opt/doctrace
+if (( EUID != 0 )); then base="$HOME/.local/share/doctrace"; fi
+# 从已安装的入口运行时，沿用该目录（包括自定义目录）。
+if [[ -f ${BASH_SOURCE[0]} && -f $(dirname "${BASH_SOURCE[0]}")/app/compose.yaml ]]; then
+    base=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+fi
+dir=${DOCTRACE_HOME:-$base}
+project=doctrace
+action=${1:-install}
+cfg="$dir/secrets.env"
+work=
+cleanup() {
+    if [[ -n $work && $work == "$dir"/.stage.* && -d $work ]]; then
+        rm -rf -- "$work"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+compose() {
+    # 不把配置当 shell 脚本执行，避免外部同名变量覆盖已保存的数据库密码。
+    local var
+    for var in "${!DT_@}"; do unset "$var"; done
+    unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES
+    docker compose --project-name "$project" --env-file "$cfg" -f "$dir/app/compose.yaml" "$@"
+}
+
+# 仅接受单行值，Compose 单引号保护美元符、井号和空格。
+save_value() {
+    local value=$2
+    [[ $value != *"'"* && $value != *'\'* && $value != *[[:cntrl:]]* ]] ||
+        die "$1 含单引号、反斜杠或控制符，请重新运行"
+    printf "%s='%s'\n" "$1" "$value" >> "$work/secrets.env"
+}
+ask() {
+    local prompt=$1 default=${2:-} secret=${3:-no}
+    local -a opts=(-r)
+    if [[ $secret == yes ]]; then opts+=(-s); fi
+    while true; do
+        printf '%s%s：' "$prompt" "${default:+ [$default]}" >&2
+        IFS= read "${opts[@]}" answer <&3 || die '输入已中断'
+        if [[ $secret == yes ]]; then printf '\n' >&2; fi
+        answer=${answer:-$default}
+        [[ $answer =~ [^[:space:]] ]] && return 0
+        printf '此项必填。\n' >&2
+    done
+}
+choice() {
+    while true; do
+        ask "$1" "$2"
+        [[ $answer =~ ^[$3]$ ]] && return 0
+        printf '请输入列出的选项。\n' >&2
+    done
+}
+url() {
+    while true; do
+        ask "$1" "$2"
+        answer=${answer%/}
+        if [[ $answer =~ ^https?://[a-zA-Z0-9._-]+(:[0-9]+)?(/[a-zA-Z0-9._~/-]*)?$ ]]; then
+            if [[ $answer == http://* ]]; then
+                choice_url=$answer
+                choice '此地址将明文传输密钥，仅限可信网络，继续？1 是 / 2 否' 2 12
+                [[ $answer == 1 ]] || continue
+                answer=$choice_url
+            fi
+            return 0
+        fi
+        printf '请输入 http(s) 服务基础地址，不带账号、查询参数或密钥。\n' >&2
+    done
+}
+random_hex() { openssl rand -hex "$1"; }
+# 每项独立生成，只有首次配置会进入这里。密码和密钥始终隐藏输入。
+credential() {
+    local label=$1 kind=$2 bytes=$3 random
+    local -a opts=(-r)
+    if [[ $kind == password || $kind == jwt ]]; then opts+=(-s); fi
+    while true; do
+        printf '%s（回车随机生成）：' "$label" >&2
+        IFS= read "${opts[@]}" answer <&3 || die '输入已中断'
+        if [[ $kind == password || $kind == jwt ]]; then printf '\n' >&2; fi
+        if [[ -z $answer ]]; then
+            random=$(random_hex "$bytes") || die '随机生成失败'
+            [[ ${#random} == $((bytes * 2)) ]] || die '随机值长度异常'
+            answer=$random
+            if [[ $kind == db_user ]]; then answer="dt_$random"; fi
+            return 0
+        fi
+        case $kind in
+            db_user)
+                [[ $answer =~ ^[a-z_][a-z0-9_]{0,62}$ && $answer != pg_* ]] && return 0
+                echo '请使用小写字母、数字或下划线，不能以数字或 pg_ 开头，最长 63 位。' >&2 ;;
+            storage_user)
+                [[ $answer =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{2,19}$ ]] && return 0
+                echo '请用 3 到 20 位字母、数字、下划线或短横线，以字母或数字开头。' >&2 ;;
+            password|jwt)
+                local min=12
+                if [[ $kind == jwt ]]; then min=32; fi
+                if (( ${#answer} >= min )) && [[ $answer != *[[:space:][:cntrl:]]* && $answer != *"'"* && $answer != *'\'* && $answer != *'${'* ]]; then
+                    return 0
+                fi
+                echo "至少 $min 位，请避开空白、控制符、单引号、反斜杠和变量占位符。" >&2 ;;
+        esac
+    done
+}
+open_terminal() {
+    exec 3<>/dev/tty || die '需要交互终端，请从终端执行 bash install.sh'
+}
+configure() {
+    local provider model embed_model embed_url embed_key embed_path
+    local answer choice_url port bind chat_key='' dash_key='' chat_url=https://api.openai.com
+    local dash_url=https://dashscope.aliyuncs.com vision=true vision_url='' vision_model='' vision_key='' web=false web_key=''
+    open_terminal
+    info '1/6 访问方式（HTTP，不申请证书）'
+    printf '%s\n' \
+        '  1. 仅本机访问（默认）' \
+        '     适合本机测试或同机反向代理。装在虚拟机里时，宿主机浏览器无法直接访问。' \
+        '  2. 局域网访问' \
+        '     从 Windows 等宿主机访问虚拟机时选此项，使用虚拟机 IP 和网页端口。' \
+        '     将监听所有 IPv4 网卡，请限制访问范围，避免暴露到公网。'
+    choice '请选择访问方式' 1 12
+    bind=127.0.0.1
+    if [[ $answer == 2 ]]; then bind=0.0.0.0; fi
+    while true; do
+        ask '网页端口' 18081
+        if [[ $answer =~ ^[1-9][0-9]{0,4}$ ]] && ((answer >= 1024 && answer <= 65535)); then
+            port=$answer
+            if command -v ss >/dev/null && [[ -n $(ss -H -ltn "sport = :$port") ]]; then
+                printf '端口被占用，请另选。\n' >&2
+                continue
+            fi
+            break
+        fi
+        printf '请输入 1024 到 65535 之间的端口。\n' >&2
+    done
+    info '2/6 对话模型（所有 Key 均隐藏输入）'
+    choice '1 OpenAI 兼容接口（含 DeepSeek） / 2 阿里云 DashScope 原生接口' 1 12
+    if [[ $answer == 1 ]]; then
+        provider=openai
+        url '对话基础地址，例如 https://api.deepseek.com（自动追加 /v1/chat/completions）' ''
+        chat_url=${answer%/v1}
+        ask '对话模型名，按供应商控制台填写'; model=$answer
+        ask '对话 API Key' '' yes; chat_key=$answer
+    else
+        provider=dashscope
+        url 'DashScope 原生基础地址' "$dash_url"; dash_url=$answer
+        ask '对话模型名' qwen-plus; model=$answer
+        ask 'DashScope API Key' '' yes; dash_key=$answer
+    fi
+    info '3/6 向量模型（必须支持 512 维，不会自动复用对话密钥）'
+    url '向量服务基础地址' https://dashscope.aliyuncs.com/compatible-mode
+    embed_url=${answer%/v1}
+    ask '向量接口路径' /v1/embeddings
+    [[ $answer == /* && $answer != //* && $answer != *[[:space:]]* ]] || die '向量路径必须以单个 / 开头'
+    embed_path=$answer
+    ask '向量模型名' text-embedding-v3; embed_model=$answer
+    ask '向量 API Key' '' yes; embed_key=$answer
+    info '4/6 PDF 与 Word 图像解析（启用后可能向模型发送图片）'
+    choice '1 关闭 / 2 复用支持图片的对话模型 / 3 独立 OpenAI 兼容视觉服务' 1 123
+    case $answer in
+        1) vision=false ;;
+        3) url '视觉服务基础地址' ''; vision_url=${answer%/v1}
+           ask '视觉模型名'; vision_model=$answer
+           ask '视觉 API Key' '' yes; vision_key=$answer ;;
+    esac
+    info '5/6 可选联网搜索'
+    choice '启用 You.com 网页搜索与阅读？1 否 / 2 是' 1 12
+    if [[ $answer == 2 ]]; then
+        web=true
+        ask 'You.com API Key' '' yes; web_key=$answer
+    fi
+    info '6/6 本机服务凭据（全部可以直接回车，统一保存到 secrets.env）'
+    local db_user password access secret jwt
+    credential '数据库用户名' db_user 8; db_user=$answer
+    credential '数据库密码' password 24; password=$answer
+    credential 'MinIO 用户名' storage_user 10; access=$answer
+    credential 'MinIO 密码' password 24; secret=$answer
+    credential 'JWT 签名密钥' jwt 32; jwt=$answer
+    printf '\n目录 %s，网页 %s:%s，对话 %s，向量 %s，视觉 %s，联网 %s\n' "$dir" "$bind" "$port" "$model" "$embed_model" "$vision" "$web"
+    choice '保存配置并开始部署？1 是 / 2 取消' 1 12
+    [[ $answer == 1 ]] || exit 0
+    exec 3>&-
+    save_value DT_PORT "$port"
+    save_value DT_BIND "$bind"
+    save_value DT_DB_USER "$db_user"
+    save_value DT_DB_PASSWORD "$password"
+    save_value DT_JWT "$jwt"
+    save_value DT_ACCESS "$access"
+    save_value DT_SECRET "$secret"
+    save_value DT_PROVIDER "$provider"
+    save_value DT_CHAT_MODEL "$model"
+    save_value DT_CHAT_URL "$chat_url"
+    save_value DT_CHAT_KEY "$chat_key"
+    save_value DT_DASH_URL "$dash_url"
+    save_value DT_DASH_KEY "$dash_key"
+    save_value DT_EMBED_URL "$embed_url"
+    save_value DT_EMBED_PATH "$embed_path"
+    save_value DT_EMBED_MODEL "$embed_model"
+    save_value DT_EMBED_KEY "$embed_key"
+    save_value DT_VISION_ENABLED "$vision"
+    save_value DT_VISION_MODEL "$vision_model"
+    save_value DT_VISION_URL "$vision_url"
+    save_value DT_VISION_KEY "$vision_key"
+    save_value DT_WEB_ENABLED "$web"
+    save_value DT_WEB_KEY "$web_key"
+}
+
+# 只复制构建需要的文件，避免把本地配置、Git 历史和依赖缓存放入 Docker 上下文。
+prepare_source() {
+    local src dest="$work/app" script=${BASH_SOURCE[0]}
+    if [[ -f $script && -d $(dirname "$script")/deploy/linux ]]; then
+        src=$(cd "$(dirname "$script")" && pwd)
+    else
+        info '下载 BrocadeByte/DocTrace 的 master 源码'
+        src="$work/source"
+        mkdir "$src"
+        curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL \
+            https://codeload.github.com/BrocadeByte/DocTrace/tar.gz/refs/heads/master -o "$work/source.tgz"
+        tar -xzf "$work/source.tgz" -C "$src" --strip-components=1 --no-same-owner
+    fi
+    [[ -f $src/deploy/linux/compose.yaml && -f $src/install.sh ]] || die '源码缺少单机部署文件'
+    mkdir "$dest"
+    (
+        cd "$src"
+        tar --exclude='application-local.*' --exclude='local.yml' --exclude='local.yaml' \
+            --exclude='.env*' --exclude='*.pem' --exclude='*.key' -cf - \
+            sql/schema.sql DocTrace-backend/{pom.xml,src/main,deploy/images/{elasticsearch,minio}/Dockerfile} \
+            DocTrace-frontend/{package.json,package-lock.json,index.html,env.d.ts,tsconfig*.json,vite.config.ts,src,public}
+    ) | tar -xf - -C "$dest"
+    cp "$src/deploy/linux/compose.yaml" "$dest/"
+    cp "$src/deploy/linux/backend.Dockerfile" "$dest/DocTrace-backend/Dockerfile.linux"
+    cp "$src/deploy/linux/frontend.Dockerfile" "$dest/DocTrace-frontend/Dockerfile.linux"
+    cp "$src/deploy/linux/nginx.conf" "$dest/DocTrace-frontend/"
+    chmod 644 "$dest/sql/schema.sql"
+    chmod -R a+rX "$dest/DocTrace-frontend/public"
+    cp "$src/install.sh" "$work/install.sh"
+    chmod 700 "$work/install.sh"
+}
+
+check_tools() {
+    local tool
+    for tool in docker curl openssl tar flock stat sed awk; do
+        command -v "$tool" >/dev/null || die "缺少 $tool，请先安装"
+    done
+    docker info >/dev/null 2>&1 || die '请启动 Docker 并确认当前用户具有访问权限'
+    docker compose version >/dev/null 2>&1 || die '需要 Docker Compose v2 插件'
+    docker compose up --help | grep -F -- '--wait-timeout' >/dev/null || die '请升级到支持 --wait-timeout 的 Docker Compose v2'
+}
+
+ready() {
+    local port bind host ip code i
+    port=$(sed -n "s/^DT_PORT='\\([0-9]*\\)'$/\\1/p" "$cfg")
+    bind=$(sed -n "s/^DT_BIND='\\([0-9.]*\\)'$/\\1/p" "$cfg")
+    [[ $port =~ ^[0-9]+$ && ( $bind == 127.0.0.1 || $bind == 0.0.0.0 ) ]] || die '请检查 secrets.env 的端口与监听地址'
+    host="http://127.0.0.1:$port"
+    for ((i=0; i<30; i++)); do
+        if curl --noproxy '*' -fsS --max-time 4 "$host/" 2>/dev/null | grep -i '<div id="app"' >/dev/null; then
+            code=$(curl --noproxy '*' -s --max-time 4 -o /dev/null -w '%{http_code}' "$host/api/auth/me" || true)
+            if [[ $code == 401 ]]; then
+                info 'DocTrace 已就绪（本机网页和 API 检查通过）'
+                if [[ $bind == 0.0.0.0 ]]; then
+                    # 排除常见容器网桥，列出候选地址。外部可达性仍需在宿主机验证。
+                    local addresses
+                    addresses=$(ip -o -4 addr show scope global 2>/dev/null | awk '
+                        $2 !~ /^(docker[0-9]+|br-|veth|virbr)/ { split($4, a, "/"); print a[1] }
+                    ' || true)
+                    if [[ -n $addresses ]]; then
+                        for ip in $addresses; do
+                            printf '局域网候选地址  http://%s:%s\n' "$ip" "$port"
+                        done
+                    else
+                        printf '局域网访问  http://<服务器或虚拟机的 IPv4 地址>:%s\n' "$port"
+                    fi
+                    printf '请在宿主机浏览器验证访问。当前监听所有 IPv4 网卡。\n'
+                else
+                    printf '仅本机访问  %s\n' "$host"
+                    printf '如需从宿主机访问虚拟机，请将 secrets.env 中的 DT_BIND 改为 0.0.0.0 后运行 start。\n'
+                fi
+                printf '首页可注册账号。请通过上传一份文档并提问验证模型配置。\n'
+                printf '管理命令  bash %q status | start | stop | restart | logs\n' "$dir/install.sh"
+                return
+            fi
+        fi
+        sleep 2
+    done
+    die "网页或 API 未通过检查，运行 bash $dir/install.sh logs 查看日志"
+}
+
+# 旧安装只迁移已知的镜像行，保留其他服务、自定义配置和原数据卷。
+repair_storage() {
+    local file="$dir/app/compose.yaml" target="$dir/app/DocTrace-backend/deploy/images/minio"
+    local source_dir old='    image: minio/minio:RELEASE.2025-09-07T16-13-09Z'
+    local replacement='    build: ./DocTrace-backend/deploy/images/minio'
+    source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    local recipe="$source_dir/DocTrace-backend/deploy/images/minio/Dockerfile"
+    [[ -f $recipe ]] || die '请从新版源码目录运行 bash install.sh repair-storage'
+    if grep -Fxq "$replacement" "$file" && [[ -f $target/Dockerfile ]]; then
+        info '已使用源码构建 MinIO'
+        return
+    fi
+    [[ ! -L $file ]] && grep -Fxq "$old" "$file" || die '未找到原版 MinIO 镜像行，保留现有配置，请手动核对'
+    work=$(mktemp -d "$dir/.stage.XXXXXXXX")
+    mkdir -p "$target"
+    if [[ -e $target/Dockerfile ]]; then
+        cmp -s "$recipe" "$target/Dockerfile" || die '存在自定义 MinIO Dockerfile，已停止迁移'
+    else
+        cp "$recipe" "$target/Dockerfile"
+    fi
+    awk -v old="$old" -v new="$replacement" '$0 == old { $0=new; n++ } { print } END { if (n!=1) exit 1 }' "$file" > "$work/compose.yaml"
+    cp -p "$file" "$dir/compose.before-minio.$(date +%s).yaml"
+    mv "$work/compose.yaml" "$file"
+    info '已切换 MinIO 构建方式，原凭据及卷保持不变'
+}
+
+main() {
+    case "$action" in
+        -h|--help|help) echo 'bash install.sh [install|repair-storage|start|stop|restart|status|logs]'; return ;;
+        install|repair-storage|start|stop|restart|status|logs) ;;
+        *) die '未知命令，请用 --help 查看用法' ;;
+    esac
+    [[ $(uname -s) == Linux ]] || die '请在 Linux 主机运行'
+    [[ $dir == /* && $dir != / && ! -L $dir && $dir != *'/../'* && $dir != */.. ]] || die '安装目录需为独立的绝对路径'
+    check_tools
+    if [[ ! -e $dir && $action == install ]]; then mkdir -p -m 700 "$dir"; fi
+    [[ -d $dir && -O $dir ]] || die "目录不存在或不属于当前用户：$dir"
+    [[ $(stat -c %a "$dir") == 700 ]] || die "要求独立私有目录（权限 700）：$dir"
+    exec 9>>"$dir/install.lock"
+    flock -n 9 || die '已有 DocTrace 管理命令正在运行'
+    if [[ ! -f $cfg ]]; then
+        [[ $action == install ]] || die '请先安装'
+        [[ ! -e $dir/app && ! -e $dir/install.sh ]] || die '原配置缺失，请从备份恢复 secrets.env'
+        local resources vol
+        resources=$(docker volume ls -q --filter "label=com.docker.compose.project=$project")
+        for vol in postgres objects elastic; do
+            if docker volume inspect "${project}_$vol" >/dev/null 2>&1; then
+                die '发现同名数据卷，请核对原有部署，不会覆盖数据'
+            fi
+        done
+        [[ -z $resources ]] || die '发现已存在的 DocTrace 数据卷，请使用原安装目录和配置'
+        resources=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
+        [[ -z $resources ]] || die '已有同名 Compose 项目，请使用原目录'
+        work=$(mktemp -d "$dir/.stage.XXXXXXXX")
+        prepare_source
+        configure
+        chmod 600 "$work/secrets.env"
+        mv "$work/secrets.env" "$cfg"
+        mv "$work/app" "$dir/app"
+        mv "$work/install.sh" "$dir/install.sh"
+        printf '私有配置已保存至 %s，请在安全位置备份。\n' "$cfg"
+    else
+        [[ -f $dir/app/compose.yaml && -O $cfg && ! -L $cfg ]] || die '安装文件不完整，请检查安装目录'
+        [[ $(stat -c %a "$cfg") == 600 ]] || die '请将 secrets.env 权限恢复为 600'
+        if [[ $action == install ]]; then info '检测到已有安装，复用原源码、数据卷和配置'; fi
+    fi
+    case "$action" in
+        repair-storage) repair_storage ;;
+        stop) compose stop; return ;;
+        status) compose ps; return ;;
+        logs) flock -u 9; compose logs --tail 100 -f; return ;;
+        restart) compose stop ;;
+    esac
+    if [[ -r /proc/sys/vm/max_map_count ]] && (( $(cat /proc/sys/vm/max_map_count) < 262144 )); then
+        printf '提示：若 Elasticsearch 启动失败，请检查 vm.max_map_count，建议至少为 262144。\n' >&2
+    fi
+    compose config -q
+    # 串行构建，减少小型虚拟机同时运行 Maven 和 Node 的内存压力。
+    export COMPOSE_PARALLEL_LIMIT=1
+    info '构建并启动服务，首次运行需要拉取镜像和构建依赖'
+    if ! compose up -d --build --wait --wait-timeout 420; then
+        compose ps || true
+        die "部署未完成，配置和数据已保留。运行 bash $dir/install.sh logs 检查后重新 start"
+    fi
+    ready
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

@@ -243,6 +243,14 @@ flowchart TB
 
 ## 🚀 快速开始
 
+### 🐧 Linux 单机部署
+
+已有 Docker 和 Compose v2 时，可以在仓库根目录执行 `bash install.sh`。安装器会询问端口、对话和向量模型配置，按需开启视觉解析及联网搜索。数据库和 MinIO 的账号、密码及 JWT 密钥可按回车随机生成，和模型 Key 一起保存到私有文件 `secrets.env`。数据库、文件存储和索引使用独立数据卷。
+
+默认仅本机可访问。从宿主机浏览器访问虚拟机时，第一步请选择 **2. 局域网访问**。远程一键命令和启停方式见 [Linux 安装指南](docs/linux-install.md)。
+
+### 本地开发环境
+
 以下示例使用 Bash、Docker Compose 和本地开发环境 `local`。在仓库根目录执行命令。已有中间件时可跳过第一步，按实际地址设置连接参数。
 
 | 组件 | 要求 |
@@ -259,7 +267,7 @@ cd DocTrace-backend/deploy
 cp -n env/server-a.env.example .env.server-a
 ```
 
-在私有文件 `.env.server-a` 中填写 `POSTGRES_USER`、`POSTGRES_PASSWORD`、`MINIO_ROOT_USER` 和 `MINIO_ROOT_PASSWORD`。下方命令沿用模板中的数据库名和端口。
+在私有文件 `.env.server-a` 中填写 `POSTGRES_USER`、`POSTGRES_PASSWORD`、`MINIO_ROOT_USER` 和 `MINIO_ROOT_PASSWORD`。下方命令沿用模板中的数据库名和端口。MinIO 由 Docker 按固定版本编译，首次构建需要访问 GitHub 和 Go 模块代理。
 
 ```bash
 docker compose --env-file .env.server-a -f server-a.compose.yml up -d --build postgres elasticsearch minio
