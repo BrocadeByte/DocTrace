@@ -1,0 +1,80 @@
+# 公开部署配置。必填凭据由启动进程提供，不在仓库设置默认密码。
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  sql:
+    init:
+      mode: never
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:argus_rag}}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+  ai:
+    model:
+      chat: ${CHAT_PROVIDER:dashscope}
+      embedding: openai
+    dashscope:
+      api-key: ${DASHSCOPE_API_KEY:}
+      base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com}
+      chat:
+        options:
+          model: ${CHAT_MODEL:qwen-plus}
+    openai:
+      chat:
+        api-key: ${CHAT_API_KEY:}
+        base-url: ${CHAT_BASE_URL:https://api.openai.com}
+        options:
+          model: ${CHAT_MODEL:qwen-plus}
+      embedding:
+        api-key: ${EMBEDDING_API_KEY:${OPENAI_API_KEY:}}
+        base-url: ${EMBEDDING_BASE_URL:${OPENAI_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}}
+        embeddings-path: ${EMBEDDING_PATH:/v1/embeddings}
+        options:
+          dimensions: ${EMBEDDING_DIMENSIONS:512}
+          model: ${EMBEDDING_MODEL:text-embedding-v3}
+    vectorstore:
+      pgvector:
+        dimensions: ${EMBEDDING_DIMENSIONS:512}
+        index-type: hnsw
+        distance-type: cosine_distance
+        initialize-schema: false
+
+storage:
+  minio:
+    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    access-key: ${MINIO_ACCESS_KEY}
+    secret-key: ${MINIO_SECRET_KEY}
+    bucket: ${MINIO_BUCKET:argus-rag-documents}
+
+argus:
+  rag:
+    auth:
+      jwt-secret: ${ARGUS_RAG_JWT_SECRET}
+      issuer: ${JWT_ISSUER:argus-rag}
+      access-token-expire-minutes: ${JWT_ACCESS_MINUTES:30}
+      refresh-token-expire-days: ${JWT_REFRESH_DAYS:14}
+      refresh-cookie-name: ${REFRESH_COOKIE_NAME:ARGUS_RAG_REFRESH_TOKEN}
+      refresh-cookie-secure: ${REFRESH_COOKIE_SECURE:true}
+    dev-admin:
+      # 留空时跳过初始化，不会重置已有账号。
+      password: ${ARGUS_RAG_DEV_ADMIN_PASSWORD:}
+      username: ${ARGUS_RAG_DEV_ADMIN_USERNAME:admin}
+      email: ${ARGUS_RAG_DEV_ADMIN_EMAIL:admin@example.com}
+      display-name: ${ARGUS_RAG_DEV_ADMIN_DISPLAY_NAME:开发环境管理员}
+      user-code: ${ARGUS_RAG_DEV_ADMIN_USER_CODE:admin}
+
+elasticsearch:
+  host: ${ES_HOST:localhost}
+  port: ${ES_PORT:9200}
+  scheme: ${ES_SCHEME:http}
+  index-name: ${ES_INDEX_NAME:argus_rag_document_chunks}
+
+ingestion:
+  chunking:
+    target-tokens: 240
+    max-tokens: 320
+    overlap-tokens: 32
+  vector:
+    add-batch-size: ${VECTOR_BATCH_SIZE:9}

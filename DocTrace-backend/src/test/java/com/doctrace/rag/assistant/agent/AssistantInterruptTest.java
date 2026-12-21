@@ -1,0 +1,239 @@
+package com.doctrace.rag.assistant.agent;
+
+import com.alibaba.cloud.ai.graph.checkpoint.Checkpoint;
+import com.doctrace.rag.assistant.mapper.AssistantMessageMapper;
+import com.doctrace.rag.assistant.memory.AssistantShortTermMemoryHook;
+import com.doctrace.rag.assistant.model.dto.chat.AssistantChatRequest;
+import com.doctrace.rag.assistant.model.dto.chat.AssistantResumeRequest.Action;
+import com.doctrace.rag.assistant.model.dto.chat.AssistantResumeRequest;
+import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
+import com.doctrace.rag.assistant.model.vo.chat.AssistantClarification;
+import com.doctrace.rag.assistant.service.AssistantConversationService;
+import com.doctrace.rag.assistant.support.config.AssistantPromptContextBuilder;
+import com.doctrace.rag.assistant.support.config.AssistantRunnableConfigFactory;
+import com.doctrace.rag.common.exception.BusinessException;
+import com.doctrace.rag.qa.rag.RetrievedEvidenceBundle;
+import com.doctrace.rag.qa.rag.RetrievalStatus;
+import com.doctrace.rag.qa.service.QaRetrievalService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mockito.ArgumentCaptor;
+import org.mybatis.spring.SqlSessionFactoryBean;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import reactor.core.publisher.Flux;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+class AssistantInterruptTest {
+    private final ChatModel model = mock(ChatModel.class);
+    private final QaRetrievalService retrieval = mock(QaRetrievalService.class);
+    private final AssistantConversationService history = mock(AssistantConversationService.class);
+    private final AssistantChatRequest input = new AssistantChatRequest(101L, "公司调修政策", AssistantToolMode.KB_SEARCH, 7L);
+    private final List<Prompt> prompts = new ArrayList<>();
+
+    private AssistantAgentFacade agent(AssistantCheckpointStore store) {
+        when(history.loadConversationContext(1L, 101L, 10))
+                .thenReturn(new AssistantConversationService.AssistantConversationContext(null, null, null, List.of()));
+        return new AssistantAgentFacade(new AssistantReactAgentFactory(model,
+                new AssistantShortTermMemoryHook(history), new AssistantKnowledgeBaseTool(retrieval)),
+                new AssistantRunnableConfigFactory(), new AssistantPromptContextBuilder(), store, new ObjectMapper(), mock(com.doctrace.rag.engine.web.WebSearchService.class));
+    }
+
+    private AssistantMessage.ToolCall ask() {
+        return new AssistantMessage.ToolCall("ask_1", "function", "askUser",
+                """
+                {"question":"你想查哪项政策？","options":["调休","调薪"],"allowMultiple":false}
+                """);
+    }
+
+    private AssistantMessage.ToolCall search() {
+        return new AssistantMessage.ToolCall("search_1", "function", "knowledgeBaseSearch",
+                """
+                {"query":"公司调薪政策"}
+                """);
+    }
+
+    private ChatResponse response(AssistantMessage.ToolCall... tools) {
+        return new ChatResponse(List.of(new Generation(AssistantMessage.builder()
+                .content(tools.length == 0 ? "已查询调薪政策" : "").toolCalls(List.of(tools)).build())));
+    }
+
+    private void script(ChatResponse... replies) {
+        var step = new AtomicInteger();
+        when(model.stream(any(Prompt.class))).thenAnswer(inv -> {
+            prompts.add(inv.getArgument(0));
+            return Flux.just(replies[step.getAndIncrement()]);
+        });
+        when(model.call(any(Prompt.class))).thenAnswer(inv -> {
+            prompts.add(inv.getArgument(0));
+            return replies[step.getAndIncrement()];
+        });
+        when(retrieval.retrieveEvidence(7L, "公司调薪政策")).thenReturn(
+                new QaRetrievalService.QaRetrievalResult(new RetrievedEvidenceBundle(
+                        List.of(new org.springframework.ai.document.Document("公司调薪政策")), null, "按证据回答"), List.of()));
+    }
+
+    @Test
+    void emptyOrFailedRetrievalStopsBeforeAnotherModelRequest() {
+        for (var status : List.of(RetrievalStatus.EMPTY_KNOWLEDGE_BASE, RetrievalStatus.NO_MATCH,
+                RetrievalStatus.RETRIEVAL_FAILED, RetrievalStatus.PARTIAL_NO_MATCH)) {
+            prompts.clear();
+            script(response(search()));
+            when(retrieval.retrieveEvidence(7L, "公司调薪政策")).thenReturn(
+                    new QaRetrievalService.QaRetrievalResult(RetrievedEvidenceBundle.empty(status), List.of()));
+            var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, text -> {});
+            assertThat(result.reply()).isEqualTo(status.message());
+            assertThat(prompts).hasSize(1);
+        }
+    }
+
+    @Test
+    void toolExceptionIsNotSentToModelOrUser() {
+        script(response(search()));
+        when(retrieval.retrieveEvidence(7L, "公司调薪政策")).thenThrow(new BusinessException("internal details"));
+        var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, null);
+        assertThat(result.reply()).isEqualTo(RetrievalStatus.RETRIEVAL_FAILED.message());
+        assertThat(prompts).hasSize(1);
+    }
+
+    @Test
+    void partialAnswerKeepsWarningAndOnlyCallsSearchOnce() {
+        script(response(search()), response());
+        when(retrieval.retrieveEvidence(7L, "公司调薪政策")).thenReturn(
+                new QaRetrievalService.QaRetrievalResult(new RetrievedEvidenceBundle(
+                        List.of(new org.springframework.ai.document.Document("调薪政策")), null, "按证据回答",
+                        RetrievalStatus.PARTIAL_SUCCESS), List.of()));
+        var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, delta -> {});
+        assertThat(result.reply()).isEqualTo(RetrievalStatus.PARTIAL_SUCCESS.notice() + "已查询调薪政策");
+        verify(retrieval).retrieveEvidence(7L, "公司调薪政策");
+    }
+
+    @Test
+    void repeatedSearchCannotInvokeRetrievalTwice() {
+        script(response(search(), new AssistantMessage.ToolCall("search_2", "function", "knowledgeBaseSearch", search().arguments())), response());
+        var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, null);
+        assertThat(result.reply()).isEqualTo("已查询调薪政策");
+        verify(retrieval).retrieveEvidence(7L, "公司调薪政策");
+        assertThat(prompts).hasSize(2);
+    }
+
+    @Test
+    void clearQuestionBypassesReview() {
+        script(response(search()), response());
+        var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, null);
+        assertThat(result.reply()).isEqualTo("已查询调薪政策");
+        verify(retrieval).retrieveEvidence(7L, "公司调薪政策");
+    }
+
+    @Test
+    void pausesBeforeRetrieval() {
+        script(response(ask()));
+        var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, null);
+        assertThat(result.clarification().prompt().options()).containsExactly("调休", "调薪");
+        verifyNoInteractions(retrieval);
+    }
+
+    @Test
+    void mixedToolCallsCannotSearchBeforeConfirmation() {
+        script(response(ask(), search()));
+        assertThatThrownBy(() -> agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, null))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("包含其他工具");
+        verifyNoInteractions(retrieval);
+    }
+
+    @Test
+    void answersAreResolvedAgainstServerOptions() {
+        script(response(ask()));
+        var card = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, null).clarification();
+        assertThat(new AssistantResumeRequest(101L, card.runId(), Action.SELECT, List.of(1), null)
+                .answerFor(card)).isEqualTo("调薪");
+        assertThatThrownBy(() -> new AssistantResumeRequest(101L, card.runId(), Action.SELECT, List.of(1, 0), null)
+                .answerFor(card)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> new AssistantResumeRequest(101L, card.runId(), Action.SELECT, List.of(8), null)
+                .answerFor(card)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> new AssistantResumeRequest(101L, card.runId(), Action.EDIT, null, "  ")
+                .answerFor(card)).isInstanceOf(BusinessException.class);
+        assertThat(new AssistantResumeRequest(101L, card.runId(), Action.EDIT, null, " 晋升条件 ")
+                .answerFor(card)).isEqualTo("晋升条件");
+        assertThat(new AssistantResumeRequest(101L, card.runId(), Action.ORIGINAL, null, null)
+                .answerFor(card)).isEqualTo(input.message());
+        assertThat(new AssistantResumeRequest(101L, card.runId(), Action.CANCEL, null, null)
+                .answerFor(card)).isNull();
+    }
+
+    @Test
+    void chatRemainsIndependentOfCheckpoints() {
+        script(response());
+        var store = mock(AssistantCheckpointStore.class);
+        var text = new AssistantChatRequest(101L, "你好", AssistantToolMode.CHAT, null);
+        assertThat(agent(store).execute(1L, text, null, null).clarification()).isNull();
+        verifyNoInteractions(store, retrieval);
+    }
+
+    @Test
+    void feedbackReachesNextModelStepAndFollowUpSearch() {
+        var store = mock(AssistantCheckpointStore.class);
+        script(response(ask()), response(search()), response());
+        var paused = agent(store).execute(1L, input, null, null).clarification();
+        var saved = ArgumentCaptor.forClass(Checkpoint.class);
+        verify(store).save(any(), saved.capture());
+        when(store.load(any())).thenReturn(saved.getValue());
+        resumeAndVerify(store, paused.resolve("调薪"));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ARGUS_TEST_PG_URL", matches = ".+")
+    void restoresOnAnotherInstanceFromPostgres() throws Exception {
+        var db = new DataSourceProperties();
+        db.setUrl(System.getenv("ARGUS_TEST_PG_URL"));
+        db.setUsername(System.getenv("ARGUS_TEST_PG_USER"));
+        db.setPassword(System.getenv("ARGUS_TEST_PG_PASSWORD"));
+        var dataSource = new DriverManagerDataSource(db.getUrl(), db.getUsername(), db.getPassword());
+        new ResourceDatabasePopulator(new FileSystemResource("../sql/assistant-checkpoint.sql")).execute(dataSource);
+        var factory = new SqlSessionFactoryBean();
+        factory.setDataSource(dataSource);
+        factory.setMapperLocations(new ClassPathResource("mappers/assistant/AssistantMessageMapper.xml"));
+        try (var session = factory.getObject().openSession(true)) {
+            script(response(ask()), response(search()), response());
+            var card = agent(new AssistantCheckpointStore(db)).execute(1L, input, null, delta -> {}).clarification();
+            String thread = AssistantCheckpointStore.thread(1L, input.sessionId(), card.runId());
+            try {
+                assertThat(card.prompt().question()).isEqualTo("你想查哪项政策？");
+                resumeAndVerify(new AssistantCheckpointStore(db), card.resolve("调薪"));
+            } finally {
+                assertThat(session.getMapper(AssistantMessageMapper.class).deleteCheckpointThread(thread)).isEqualTo(1);
+            }
+        }
+    }
+
+    private void resumeAndVerify(AssistantCheckpointStore store, AssistantClarification answer) {
+        verifyNoInteractions(retrieval);
+        var deltas = new ArrayList<String>();
+        var resume = new AssistantChatRequest(101L, "调薪", AssistantToolMode.KB_SEARCH, 7L);
+        var result = agent(store).execute(1L, resume, answer, deltas::add);
+        assertThat(result.reply()).isEqualTo("已查询调薪政策");
+        assertThat(prompts).hasSize(3);
+        assertThat(prompts.get(1).getInstructions()).anySatisfy(message ->
+                assertThat(message.getText()).contains("[工具观察]", "调薪"));
+        assertThat(prompts.get(1).getInstructions().getLast().getText()).isEqualTo("调薪");
+        assertThat(prompts.get(2).getInstructions().getLast().getText()).isEqualTo("调薪");
+        verify(retrieval).retrieveEvidence(7L, "公司调薪政策");
+    }
+}

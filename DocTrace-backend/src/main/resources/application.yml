@@ -1,0 +1,92 @@
+spring:
+  application:
+    name: doctrace-service
+  # 默认使用 local，部署时设置 SPRING_PROFILES_ACTIVE=dev。
+  profiles:
+    active: local
+  # 只启用对话和向量服务。PDF/Word 的视觉识别使用 ChatModel，不依赖图片生成。
+  ai:
+    dashscope:
+      agent:
+        enabled: false
+    model:
+      image: none
+      video: none
+      rerank: none
+      moderation: none
+      audio:
+        speech: none
+        transcription: none
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 60MB
+
+# ──────────────────────────────────────────────
+# MyBatis-Plus 配置
+# ──────────────────────────────────────────────
+mybatis-plus:
+  # Mapper XML 文件扫描路径
+  # classpath*: 支持从多个 jar/模块中加载（多模块项目安全写法）
+  # /mappers/**/*.xml 递归匹配所有子目录下的 XML 映射文件
+  # 当前匹配：mappers/、mappers/document/、mappers/ingestion/ 共 8 个文件
+  mapper-locations: classpath*:/mappers/**/*.xml
+
+  # 实体类别名包扫描路径
+  # 注册后可在 XML 中直接使用类名（如 UserEntity）而无需写全限定名
+  # 扫描 com.doctrace.rag 包下所有类（含子包），覆盖各模块的 entity 类
+  type-aliases-package: com.doctrace.rag
+
+  configuration:
+    # 开启下划线到驼峰的自动映射
+    # 数据库字段 user_name → Java 属性 userName，无需逐字段配置 @TableField
+    map-underscore-to-camel-case: true
+
+    # 默认枚举类型处理器
+    # EnumTypeHandler：使用枚举的 name()（字符串）存储到数据库
+    # 对比 EnumOrdinalTypeHandler（按序号存储，枚举顺序变化会导致数据错乱）
+    # 当前项目所有枚举均为简单枚举（无 @EnumValue），按 name 存储最安全
+    default-enum-type-handler: org.apache.ibatis.type.EnumTypeHandler
+
+
+# 子查询串行，单条查询的两个本地通道并行。时间预算自查询规划完成后起算。
+retrieval:
+  parallel:
+    enabled: true
+  vector:
+    timeout-ms: 5000
+    max-concurrency: 8
+  keyword:
+    timeout-ms: 3000
+    max-concurrency: 16
+  total-timeout-ms: 6000
+
+# local、dev、preview 共用联网搜索配置，密钥由后端环境变量提供。
+web-search:
+  enabled: ${YOUCOM_ENABLED:false}
+  provider: ${WEB_SEARCH_PROVIDER:youcom}
+  youcom:
+    search-url: ${YOUCOM_URL:https://ydc-index.io/v1/search}
+    fetch-url: ${YOUCOM_FETCH_URL:https://ydc-index.io/v1/extract}
+    api-key: ${YOUCOM_API_KEY:}
+  top-k: ${YOUCOM_TOP_K:10}
+  max-queries: ${WEB_MAX_QUERIES:3}
+  max-search-requests: ${WEB_MAX_SEARCH_REQUESTS:5}
+  max-fetch-calls: ${WEB_MAX_FETCH_CALLS:5}
+  max-content-length: ${WEB_MAX_CONTENT_LENGTH:12000}
+  max-total-content-length: ${WEB_MAX_TOTAL_CONTENT_LENGTH:30000}
+  timeout-seconds: ${WEB_TIMEOUT_SECONDS:10}
+  max-concurrency: ${WEB_MAX_CONCURRENCY:3}
+  global-concurrency: ${WEB_GLOBAL_CONCURRENCY:12}
+
+# 文档入库时按需识别复杂 PDF 页面及 Word 图片，预览与检索不会调用视觉模型。
+# 留空复用对话模型。仅填 model 使用同一服务，独立 OpenAI 兼容服务需配置下方三项。
+document:
+  vision:
+    enabled: ${DOCUMENT_VISION_ENABLED:true}
+    model: ${DOCUMENT_VISION_MODEL:}
+    base-url: ${DOCUMENT_VISION_BASE_URL:}
+    api-key: ${DOCUMENT_VISION_API_KEY:}
+    max-images: ${DOCUMENT_VISION_MAX_IMAGES:50}
+    timeout-seconds: ${DOCUMENT_VISION_TIMEOUT_SECONDS:60}
+    max-concurrency: ${DOCUMENT_VISION_MAX_CONCURRENCY:2}

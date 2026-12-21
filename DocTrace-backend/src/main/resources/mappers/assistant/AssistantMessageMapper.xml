@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.doctrace.rag.assistant.mapper.AssistantMessageMapper">
+
+    <resultMap id="assistantMessageEntityMap" type="com.doctrace.rag.assistant.model.entity.AssistantMessageEntity">
+        <id property="id" column="id"/>
+        <result property="status" column="status"/>
+        <result property="runId" column="run_id" javaType="java.lang.String"/>
+        <result property="parentMessageId" column="parent_message_id"/>
+        <result property="errorMessage" column="error_message"/>
+        <result property="sessionId" column="session_id"/>
+        <result property="role" column="role"/>
+        <result property="toolMode" column="tool_mode"/>
+        <result property="groupId" column="group_id"/>
+        <result property="content" column="content"/>
+        <result property="structuredPayload" column="structured_payload"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <!-- 同一会话内串行检查等待状态；提交后立即释放，不跨请求持锁。 -->
+    <select id="lockSession" resultType="java.lang.Long">
+        select id from assistant_sessions
+        where id = #{sessionId} and user_id = #{userId} and status &lt;&gt; 'DELETED'
+        for update
+    </select>
+
+    <select id="selectPending" resultMap="assistantMessageEntityMap">
+        select * from assistant_messages
+        where session_id = #{sessionId} and role = 'ASSISTANT'
+          and structured_payload ->> 'status' = 'WAITING_CONFIRMATION'
+        order by id desc limit 1
+    </select>
+
+    <update id="resolvePending">
+        update assistant_messages set structured_payload = cast(#{payload} as jsonb)
+        where id = #{id} and structured_payload ->> 'status' = 'WAITING_CONFIRMATION'
+    </update>
+
+    <delete id="deletePendingCheckpoint">
+        delete from GraphThread g using assistant_messages m
+        where m.session_id = #{sessionId} and m.structured_payload ->> 'status' = 'WAITING_CONFIRMATION'
+          and g.thread_name = concat('user:', cast(#{userId} as bigint), ':session:', m.session_id,
+                                     ':run:', m.structured_payload ->> 'runId')
+    </delete>
+
+    <delete id="deleteCheckpointThread">
+        delete from GraphThread where thread_name = #{thread}
+    </delete>
+
+    <insert id="insert" parameterType="com.doctrace.rag.assistant.model.entity.AssistantMessageEntity"
+            useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        insert into assistant_messages (
+            session_id,
+            role,
+            tool_mode,
+            group_id,
+            content,
+            structured_payload,
+            created_at, status, run_id, parent_message_id
+        )
+        values (
+            #{sessionId},
+            #{role},
+            #{toolMode},
+            #{groupId},
+            #{content},
+            cast(#{structuredPayload} as jsonb),
+            #{createdAt}, #{status}, cast(#{runId} as uuid), #{parentMessageId}
+        )
+    </insert>
+
+    <select id="countBySessionId" resultType="java.lang.Long">
+        select count(1)
+        from assistant_messages
+        where session_id = #{sessionId}
+    </select>
+
+    <select id="selectBySessionIdOrderByCreatedAt" resultMap="assistantMessageEntityMap">
+        select id,
+               session_id,
+               role,
+               tool_mode,
+               group_id,
+               content,
+               structured_payload,
+               created_at
+        from assistant_messages
+        where session_id = #{sessionId} and <include refid="memoryEligible"/>
+        order by created_at asc, id asc
+    </select>
+
+    <select id="selectRecentBySessionId" resultMap="assistantMessageEntityMap">
+        select id,
+               session_id,
+               role,
+               tool_mode,
+               group_id,
+               content,
+               structured_payload,
+               created_at
+        from assistant_messages
+        where session_id = #{sessionId} and <include refid="memoryEligible"/>
+        order by created_at desc, id desc
+        limit #{limit}
+    </select>
+
+    <delete id="deleteBySessionId">
+        delete from assistant_messages
+        where session_id = #{sessionId}
+    </delete>
+    <!-- 界面可见未完成消息，模型记忆只读完整轮次。重试成功后原问题重新进入记忆。 -->
+    <sql id="memoryEligible">
+        status='COMPLETED' and (role != 'USER' or not exists (
+            select 1 from assistant_messages r where r.parent_message_id=assistant_messages.id
+        ) or exists (
+            select 1 from assistant_messages r where r.parent_message_id=assistant_messages.id and r.status='COMPLETED'
+        ))
+    </sql>
+    <select id="selectHistory" resultMap="assistantMessageEntityMap">
+        select * from assistant_messages where session_id=#{sessionId} order by id desc limit #{limit}
+    </select>
+    <select id="generating" resultType="boolean">
+        select exists(select 1 from assistant_messages where session_id=#{session} and role='ASSISTANT' and status='GENERATING')
+    </select>
+    <select id="findRun" resultMap="assistantMessageEntityMap">
+        select * from assistant_messages where run_id=cast(#{run} as uuid)
+    </select>
+    <select id="retrySource" resultMap="assistantMessageEntityMap">
+        select q.* from assistant_messages q join assistant_messages r on r.parent_message_id=q.id
+        where r.id=#{id} and q.session_id=#{session} and r.session_id=#{session} and q.role='USER'
+          and r.status in ('STOPPED','INTERRUPTED','FAILED')
+          and r.id=(select max(id) from assistant_messages where session_id=#{session})
+    </select>
+    <update id="writeRun">
+        update assistant_messages set content=#{content}, status=#{status}, error_message=#{error},
+          structured_payload=cast(#{payload} as jsonb), updated_at=now()
+        where run_id=cast(#{run} as uuid) and status='GENERATING'
+    </update>
+    <update id="expireRuns">
+        update assistant_messages set status='INTERRUPTED',updated_at=now()
+        where role='ASSISTANT' and status='GENERATING' and updated_at &lt; now()-#{seconds} * interval '1 second'
+    </update>
+</mapper>

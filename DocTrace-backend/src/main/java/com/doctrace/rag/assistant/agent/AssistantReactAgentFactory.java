@@ -1,0 +1,117 @@
+package com.doctrace.rag.assistant.agent;
+
+import com.alibaba.cloud.ai.graph.CompileConfig;
+import com.alibaba.cloud.ai.graph.agent.ReactAgent;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import com.alibaba.cloud.ai.graph.agent.hook.hip.HumanInTheLoopHook;
+import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
+import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
+import com.doctrace.rag.assistant.memory.AssistantShortTermMemoryHook;
+import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.stereotype.Component;
+
+import java.util.Map;
+import java.util.ArrayList;
+import com.doctrace.rag.engine.web.WebTools;
+
+/**
+ * 助手 React Agent 工厂。
+ * <p>负责创建配置好的 {@link ReactAgent} 实例，根据不同的工具模式（CHAT/KB_SEARCH）
+ * 动态添加知识库检索工具和方法工具上下文。</p>
+ */
+@Component
+public class AssistantReactAgentFactory {
+
+    // 澄清后还要经历“askUser 返回反馈 → 模型决定检索 → 检索 → 模型回答”。
+    // 递归上限过小会导致图在最终回答前被截断，返回空 AssistantMessage。
+    private static final int AGENT_RECURSION_LIMIT = 60;
+
+    private final ChatModel chatModel;
+    private final AssistantShortTermMemoryHook assistantShortTermMemoryHook;
+    private final AssistantKnowledgeBaseTool assistantKnowledgeBaseTool;
+
+    public AssistantReactAgentFactory(
+            ChatModel chatModel,
+            AssistantShortTermMemoryHook assistantShortTermMemoryHook,
+            AssistantKnowledgeBaseTool assistantKnowledgeBaseTool
+    ) {
+        this.chatModel = chatModel;
+        this.assistantShortTermMemoryHook = assistantShortTermMemoryHook;
+        this.assistantKnowledgeBaseTool = assistantKnowledgeBaseTool;
+    }
+
+    /**
+     * 创建配置好的 ReactAgent 实例。
+     * <p>根据指定的 instruction、工具模式和知识库组 ID 构建 Agent，
+     * 两种模式均可提问，网页工具与知识库工具互斥。</p>
+     * <p>Agent 配置了短期记忆 Hook、检查点保存器和递归上限，
+     * 确保单次调用能完成"模型推理 → 工具执行 → 最终回复"的完整链路。</p>
+     *
+     * @param instruction  系统提示词，设定 Agent 的角色和行为规范
+     * @param toolMode     工具模式（CHAT 仅对话 / KB_SEARCH 知识库检索）
+     * @param groupId      知识库组 ID，仅 KB_SEARCH 模式生效，CHAT 模式可传 {@code null}
+     * @param resultHolder 知识库检索结果持有器，用于跨步骤传递检索引用
+     * @param saver 本次运行的图状态缓存
+     * @param answer 仅恢复请求提供的用户反馈
+     * @return 构建完成的 ReactAgent 实例
+     */
+    public ReactAgent createAgent(
+            String instruction,
+            AssistantToolMode toolMode,
+            Long groupId,
+            AssistantKnowledgeBaseToolResultHolder resultHolder,
+            MemorySaver saver,
+            String answer, WebTools web
+    ) {
+        com.alibaba.cloud.ai.graph.agent.Builder builder = ReactAgent.builder()
+                .name("assistant_chat_agent")
+                .model(chatModel)
+                .instruction(instruction)
+                .compileConfig(CompileConfig.builder()
+                        .saverConfig(SaverConfig.builder().register(saver).build())
+                        .recursionLimit(AGENT_RECURSION_LIMIT)
+                        .build());
+        var review = HumanInTheLoopHook.builder().approvalOn(AskUserTool.NAME, "请补充信息").build();
+        var tools = new ArrayList<Object>();
+        tools.add(new AskUserTool(answer));
+        boolean kb = toolMode == AssistantToolMode.KB_SEARCH;
+        if (kb) {
+            tools.add(assistantKnowledgeBaseTool);
+            builder.toolContext(Map.of(
+                    AssistantKnowledgeBaseTool.GROUP_ID_CONTEXT_KEY, groupId,
+                    AssistantKnowledgeBaseTool.RESULT_HOLDER_CONTEXT_KEY, resultHolder));
+        } else if (web != null) {
+            tools.add(web);
+        }
+        builder.hooks(assistantShortTermMemoryHook, review)
+                .methodTools(tools.toArray())
+                .interceptors(new ModelInterceptor() {
+                    @Override
+                    public String getName() { return "limit_round_tools"; }
+
+                    @Override
+                    public ModelResponse interceptModel(ModelRequest request, ModelCallHandler next) {
+                        String message = resultHolder.terminalMessage();
+                        if (message != null) return ModelResponse.of(new AssistantMessage(message));
+                        // 成功后只让模型整理知识库证据。网页检索开始后不再接受澄清，避免正文进入快照。
+                        var allowed = new ArrayList<String>();
+                        if (answer == null && !resultHolder.started() && (web == null || !web.started()))
+                            allowed.add(AskUserTool.NAME);
+                        if (kb && !resultHolder.started()) allowed.add(AssistantKnowledgeBaseTool.TOOL_NAME);
+                        if (!kb && web != null) {
+                            if (web.canSearch()) allowed.add("webSearch");
+                            if (web.canFetch()) allowed.add("webFetch");
+                        }
+                        // Alibaba 1.1.2 的空集合表示不过滤，用不匹配的名称筛掉全部回调。
+                        if (allowed.isEmpty()) allowed.add("__answer_only__");
+                        return next.call(ModelRequest.builder(request).tools(allowed).build());
+                    }
+                });
+        return builder.build();
+    }
+}
