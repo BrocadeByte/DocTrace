@@ -1,4 +1,4 @@
-# 入口只发布 Nginx。存储服务彼此通过 Compose 网络访问，不占用宿主机的中间件端口。
+# Caddy 托管前端并代理 API。其他服务只通过 Compose 网络访问。
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -96,7 +96,7 @@ services:
       retries: 30
       start_period: 30s
 
-  web:
+  caddy:
     build:
       context: ./DocTrace-frontend
       dockerfile: Dockerfile.linux

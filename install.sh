@@ -16,22 +16,25 @@ dir=${DOCTRACE_HOME:-$base}
 project=doctrace
 action=${1:-install}
 cfg="$dir/secrets.env"
+app="$dir/app"
 work=
+rollback_dir=
 https_host=
 https_mode=
 cleanup() {
+    if [[ -n $rollback_dir ]]; then restore_entry; fi
     if [[ -n $work && $work == "$dir"/.stage.* && -d $work ]]; then
         rm -rf -- "$work"
     fi
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP
 
 compose() {
     # 不把配置当 shell 脚本执行，避免外部同名变量覆盖已保存的数据库密码。
     local var
-    local -a files=(-f "$dir/app/compose.yaml")
-    if [[ -n $https_host ]]; then files+=(-f "$dir/app/compose.https.yaml"); fi
+    local -a files=(-f "$app/compose.yaml")
+    if [[ -n $https_host ]]; then files+=(-f "$app/compose.https.yaml"); fi
     for var in "${!DT_@}"; do unset "$var"; done
     unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES
     docker compose --project-name "$project" --env-file "$cfg" "${files[@]}" "$@"
@@ -287,20 +290,33 @@ configure() {
     save_value DT_WEB_KEY "$web_key"
 }
 
-# 只复制构建需要的文件，避免把本地配置、Git 历史和依赖缓存放入 Docker 上下文。
-prepare_source() {
-    local src dest="$work/app" script=${BASH_SOURCE[0]}
+load_source() {
+    local src script=${BASH_SOURCE[0]}
     if [[ -f $script && -d $(dirname "$script")/deploy/linux ]]; then
         src=$(cd "$(dirname "$script")" && pwd)
     else
-        info '下载 BrocadeByte/DocTrace 的 master 源码'
+        info '下载 BrocadeByte/DocTrace 的 master 源码' >&2
         src="$work/source"
-        mkdir "$src"
+        mkdir "$src" || return 1
         curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL \
-            https://codeload.github.com/BrocadeByte/DocTrace/tar.gz/refs/heads/master -o "$work/source.tgz"
-        tar -xzf "$work/source.tgz" -C "$src" --strip-components=1 --no-same-owner
+            https://codeload.github.com/BrocadeByte/DocTrace/tar.gz/refs/heads/master -o "$work/source.tgz" || return 1
+        tar -xzf "$work/source.tgz" -C "$src" --strip-components=1 --no-same-owner || return 1
     fi
     [[ -f $src/deploy/linux/compose.yaml && -f $src/install.sh ]] || die '源码缺少单机部署文件'
+    printf '%s\n' "$src"
+}
+
+copy_frontend_config() {
+    local src=$1 dest=$2
+    cp "$src/deploy/linux/compose.https.yaml" "$dest/"
+    cp "$src/deploy/linux/frontend.Dockerfile" "$dest/DocTrace-frontend/Dockerfile.linux"
+    cp "$src/deploy/linux/Caddyfile" "$dest/DocTrace-frontend/"
+}
+
+# 只复制构建需要的文件，避免把本地配置、Git 历史和依赖缓存放入 Docker 上下文。
+prepare_source() {
+    local src dest="$work/app"
+    src=$(load_source)
     mkdir "$dest"
     (
         cd "$src"
@@ -310,10 +326,8 @@ prepare_source() {
             DocTrace-frontend/{package.json,package-lock.json,index.html,env.d.ts,tsconfig*.json,vite.config.ts,src,public}
     ) | tar -xf - -C "$dest"
     cp "$src/deploy/linux/compose.yaml" "$dest/"
-    cp "$src/deploy/linux/compose.https.yaml" "$src/deploy/linux/Caddyfile" "$dest/"
     cp "$src/deploy/linux/backend.Dockerfile" "$dest/DocTrace-backend/Dockerfile.linux"
-    cp "$src/deploy/linux/frontend.Dockerfile" "$dest/DocTrace-frontend/Dockerfile.linux"
-    cp "$src/deploy/linux/nginx.conf" "$dest/DocTrace-frontend/"
+    copy_frontend_config "$src" "$dest"
     chmod 644 "$dest/sql/schema.sql"
     chmod -R a+rX "$dest/DocTrace-frontend/public"
     cp "$src/install.sh" "$work/install.sh"
@@ -404,31 +418,94 @@ ready() {
     die "网页或 API 未通过检查，运行 bash $dir/install.sh logs 查看日志"
 }
 
+restore_entry() {
+    local legacy_service=web
+    info '切换未完成，正在恢复原入口' >&2
+    if [[ -n $https_host ]]; then
+        legacy_service=caddy
+    elif grep -Fxq '  caddy:' "$app/compose.yaml"; then
+        compose rm -sf caddy || true
+    fi
+    cp -p "$rollback_dir/compose.yaml" "$app/"
+    cp -p "$rollback_dir/Dockerfile.linux" "$app/DocTrace-frontend/"
+    cp -p "$rollback_dir/install.sh" "$dir/"
+    if [[ -f $rollback_dir/compose.https.yaml ]]; then
+        cp -p "$rollback_dir/compose.https.yaml" "$app/"
+    elif [[ -f $app/compose.https.yaml ]]; then
+        mv "$app/compose.https.yaml" "$work/"
+    fi
+    if [[ -f $app/DocTrace-frontend/Caddyfile ]]; then mv "$app/DocTrace-frontend/Caddyfile" "$work/"; fi
+    compose up -d --no-build --no-deps "$legacy_service" || printf '请检查原入口，备份位置 %s\n' "$rollback_dir" >&2
+}
+
+# 分阶段构建，切换失败时用原入口镜像和配置恢复服务。
+migrate_caddy() {
+    local src stage backup
+    if grep -Fxq '  caddy:' "$app/compose.yaml"; then
+        info '已使用 Caddy 托管前端'
+        return
+    fi
+    grep -Fxq '  web:' "$app/compose.yaml" &&
+        grep -Fq 'FROM nginx:' "$app/DocTrace-frontend/Dockerfile.linux" ||
+        die '未识别到原版 Nginx 部署，请检查安装目录'
+
+    work=$(mktemp -d "$dir/.stage.XXXXXXXX")
+    src=$(load_source)
+    stage="$work/app"
+    mkdir "$stage"
+    cp -a "$app/DocTrace-frontend" "$stage/"
+    copy_frontend_config "$src" "$stage"
+    # 仅重命名原 web 服务，保留其余服务和用户已有配置。
+    sed 's/^  web:$/  caddy:/' "$app/compose.yaml" > "$stage/compose.yaml"
+    cp "$src/install.sh" "$work/install.sh"
+    chmod 700 "$work/install.sh"
+    info '构建 Caddy 前端镜像并验证入口配置'
+    app="$stage" compose config -q
+    app="$stage" compose build caddy
+    app="$stage" compose run --rm --no-deps caddy caddy adapt --config /etc/caddy/Caddyfile >/dev/null
+
+    backup=$(mktemp -d "$dir/before-caddy.XXXXXXXX")
+    cp -p "$dir/install.sh" "$app/compose.yaml" "$app/DocTrace-frontend/Dockerfile.linux" "$backup/"
+    if [[ -f $app/compose.https.yaml ]]; then cp -p "$app/compose.https.yaml" "$backup/"; fi
+    info "旧入口配置已备份至 $backup"
+    rollback_dir=$backup
+    if [[ -z $https_host ]]; then compose stop web; fi
+    mv "$stage/DocTrace-frontend/"{Dockerfile.linux,Caddyfile} "$app/DocTrace-frontend/"
+    mv "$stage/compose.https.yaml" "$stage/compose.yaml" "$app/"
+    mv "$work/install.sh" "$dir/install.sh"
+    compose up -d --no-build --wait --wait-timeout 420 caddy
+    ready
+    rollback_dir=
+    # 只移除原项目的 web 服务，避免清理其他自定义容器。
+    app="$backup" https_host='' compose rm -sf web
+    if [[ -f $app/Caddyfile ]]; then mv "$app/Caddyfile" "$backup/"; fi
+    if [[ -f $app/DocTrace-frontend/nginx.conf ]]; then mv "$app/DocTrace-frontend/nginx.conf" "$backup/"; fi
+    info 'Caddy 已接管前端和 API'
+}
+
 enable_https() {
-    local answer source_dir script=${BASH_SOURCE[0]}
-    source_dir=$(cd "$(dirname "$script")" && pwd)/deploy/linux
-    if [[ ! -f $source_dir/compose.https.yaml ]]; then source_dir="$dir/app"; fi
-    [[ -f $source_dir/compose.https.yaml && -f $source_dir/Caddyfile ]] ||
-        die '请从新版源码目录运行 bash install.sh enable-https'
+    local answer original_host=$https_host original_mode=$https_mode new_host new_mode
     open_terminal
     choice '启用 HTTPS：1 公网证书 / 2 内网测试' 1 12
     if [[ $answer == 1 ]]; then ask_https public; else ask_https local; fi
     exec 3>&-
 
-    work=$(mktemp -d "$dir/.stage.XXXXXXXX")
+    if grep -Fxq '  web:' "$app/compose.yaml"; then
+        # 先按原访问方式切换入口，迁移成功后再启用新证书。
+        new_host=$https_host
+        new_mode=$https_mode
+        https_host=$original_host
+        https_mode=$original_mode
+        migrate_caddy
+        https_host=$new_host
+        https_mode=$new_mode
+    fi
+    if [[ -z $work ]]; then work=$(mktemp -d "$dir/.stage.XXXXXXXX"); fi
     sed '/^DT_HTTPS_HOST=/d; /^DT_HTTPS_MODE=/d' "$cfg" > "$work/secrets.env"
     save_value DT_HTTPS_HOST "$https_host"
     save_value DT_HTTPS_MODE "$https_mode"
-    if [[ $source_dir != "$dir/app" ]]; then
-        cp "$source_dir/compose.https.yaml" "$source_dir/Caddyfile" "$dir/app/"
-    fi
     (cfg="$work/secrets.env"; compose config -q) || die '无法应用 HTTPS 配置，请升级 Docker Compose v2'
     mv "$work/secrets.env" "$cfg"
-    if [[ ! $script -ef $dir/install.sh ]]; then
-        cp "$script" "$work/install.sh"
-        chmod 700 "$work/install.sh"
-        mv "$work/install.sh" "$dir/install.sh"
-    fi
     info 'HTTPS 配置已保存，将复用现有服务数据'
 }
 
@@ -460,8 +537,8 @@ repair_storage() {
 
 main() {
     case "$action" in
-        -h|--help|help) echo 'bash install.sh [install|enable-https|repair-storage|start|stop|restart|status|logs]'; return ;;
-        install|enable-https|repair-storage|start|stop|restart|status|logs) ;;
+        -h|--help|help) echo 'bash install.sh [install|migrate-caddy|enable-https|repair-storage|start|stop|restart|status|logs]'; return ;;
+        install|migrate-caddy|enable-https|repair-storage|start|stop|restart|status|logs) ;;
         *) die '未知命令，请用 --help 查看用法' ;;
     esac
     [[ $(uname -s) == Linux ]] || die '请在 Linux 主机运行'
@@ -507,6 +584,7 @@ main() {
         if [[ $action == install ]]; then info '检测到已有安装，复用原源码、数据卷和配置'; fi
     fi
     case "$action" in
+        migrate-caddy) migrate_caddy; return ;;
         enable-https) enable_https ;;
         repair-storage) repair_storage ;;
         stop) compose stop; return ;;

@@ -21,11 +21,14 @@ run() (
   flock() { :; }
   ss() { if [[ ${https_busy:-0} == 1 && $* == *':443' ]]; then echo occupied; fi; }
   docker() {
+    printf '%s\n' "$*" >> "$tmp/docker-calls"
     if [[ $* == *'compose.https.yaml'* ]]; then printf '%s\n' "$*" >> "$tmp/https-compose"; fi
     case "$*" in
       'compose up --help') echo --wait-timeout ;;
       'volume inspect '*) return 1 ;;
       'volume ls '*) if [[ ${busy:-0} == 1 ]]; then echo doctrace_postgres; fi ;;
+      *' build caddy') if [[ ${build_fail:-0} == 1 ]]; then return 1; fi ;;
+      *' up -d --no-build --wait '*) if [[ ${switch_fail:-0} == 1 ]]; then return 1; fi ;;
       *' up -d '*) if [[ ${fail:-0} == 1 ]]; then return 1; fi ;;
       *' exec -T caddy cat '*) echo 'mock local root CA' ;;
     esac
@@ -73,7 +76,9 @@ grep -q "DT_VISION_ENABLED='true'" "$cfgfile"
 grep -q "DT_WEB_ENABLED='true'" "$cfgfile"
 grep -q "DT_PORT='18089'" "$cfgfile"
 [[ -z $(find "$DOCTRACE_HOME/app" -name 'application-local.*' -o -name '.env*') ]]
-[[ -f "$DOCTRACE_HOME/app/sql/schema.sql" && -f "$DOCTRACE_HOME/app/DocTrace-frontend/nginx.conf" ]]
+[[ -f "$DOCTRACE_HOME/app/sql/schema.sql" && ! -e "$DOCTRACE_HOME/app/DocTrace-frontend/nginx.conf" ]]
+cmp deploy/linux/Caddyfile "$DOCTRACE_HOME/app/DocTrace-frontend/Caddyfile"
+grep -Fq 'FROM caddy:' "$DOCTRACE_HOME/app/DocTrace-frontend/Dockerfile.linux"
 cp "$cfgfile" "$tmp/before"
 run install </dev/null >"$tmp/retry" 2>&1
 cmp "$tmp/before" "$cfgfile"
@@ -109,8 +114,19 @@ grep -q "DT_SECRET='custom-storage-example'" "$cfgfile"
 grep -q "DT_JWT='example-only-32-or-more-characters-here'" "$cfgfile"
 if grep -Eq 'custom-db-example|custom-storage-example|example-only-32|dash-example' "$tmp/dash"; then exit 1; fi
 
-# 旧安装启用 HTTPS 时保留 Compose 基础文件和全部已有配置。
-mv "$DOCTRACE_HOME/app/compose.https.yaml" "$DOCTRACE_HOME/app/Caddyfile" "$tmp/"
+legacy_install() {
+  local app="$DOCTRACE_HOME/app"
+  sed -i 's/^  caddy:$/  web:/' "$app/compose.yaml"
+  printf 'FROM nginx:1.28-alpine\n' > "$app/DocTrace-frontend/Dockerfile.linux"
+  echo 'old config' > "$app/DocTrace-frontend/nginx.conf"
+  mv "$app/DocTrace-frontend/Caddyfile" "$app/Caddyfile"
+  echo 'legacy installer' > "$DOCTRACE_HOME/install.sh"
+}
+
+# 从 HTTP 旧安装启用 HTTPS，端口冲突时不触发迁移。
+legacy_install
+mv "$DOCTRACE_HOME/app/compose.https.yaml" "$tmp/"
+mv "$DOCTRACE_HOME/app/Caddyfile" "$tmp/"
 cp "$cfgfile" "$tmp/before-https"
 if (https_busy=1 run enable-https <<< $'2\n192.168.1.20') >"$tmp/blocked" 2>&1; then exit 1; fi
 grep -q 'TCP 443 已被占用' "$tmp/blocked"
@@ -120,7 +136,8 @@ grep -Fxq "DT_HTTPS_HOST='192.168.1.20'" "$cfgfile"
 grep -Fxq "DT_HTTPS_MODE='local'" "$cfgfile"
 grep -Fq 'DocTrace 已就绪：https://192.168.1.20' "$tmp/local-https"
 grep -Fxq 'mock local root CA' "$DOCTRACE_HOME/local-ca.crt"
-cmp "$DOCTRACE_HOME/app/compose.yaml" deploy/linux/compose.yaml
+grep -Fxq '  caddy:' "$DOCTRACE_HOME/app/compose.yaml"
+grep -q ' stop web$' "$tmp/docker-calls"
 sed '/^DT_HTTPS_/d' "$cfgfile" | cmp - "$tmp/before-https"
 run status >"$tmp/status" 2>&1
 grep -Eq 'compose\.https\.yaml ps$' "$tmp/https-compose"
@@ -134,4 +151,35 @@ grep -Fxq "DT_HTTPS_MODE='public-ip'" "$DOCTRACE_HOME/secrets.env"
 grep -Fq '地址无效' "$tmp/public-https"
 grep -Fq 'DocTrace 已就绪：https://1.1.1.1' "$tmp/public-https"
 [[ ! -e $DOCTRACE_HOME/local-ca.crt ]]
-echo 'PASS: HTTP and HTTPS modes, existing install migration, port checks, credentials, model options, build inputs, retry and volume protection'
+
+# 迁移现有公网 HTTPS。先模拟构建失败，再模拟接管端口后启动失败。
+legacy_install
+echo '# custom setting' >> "$DOCTRACE_HOME/app/compose.yaml"
+echo '# original HTTPS overlay' > "$DOCTRACE_HOME/app/compose.https.yaml"
+cp "$DOCTRACE_HOME/secrets.env" "$tmp/before-caddy"
+: > "$tmp/docker-calls"
+set +e
+build_fail=1 run migrate-caddy > "$tmp/build-fail" 2>&1
+build_code=$?
+{ switch_fail=1 run migrate-caddy; } > "$tmp/switch-fail" 2>&1
+switch_code=$?
+set -e
+[[ $build_code != 0 && $switch_code != 0 ]]
+grep -q '恢复原入口' "$tmp/switch-fail"
+grep -q ' up -d --no-build --no-deps caddy$' "$tmp/docker-calls"
+if grep -Eq ' (stop|rm -sf) web$' "$tmp/docker-calls"; then exit 1; fi
+grep -Fxq '  web:' "$DOCTRACE_HOME/app/compose.yaml"
+grep -Fxq '# original HTTPS overlay' "$DOCTRACE_HOME/app/compose.https.yaml"
+grep -Fxq 'legacy installer' "$DOCTRACE_HOME/install.sh"
+grep -Fq 'FROM nginx:' "$DOCTRACE_HOME/app/DocTrace-frontend/Dockerfile.linux"
+run migrate-caddy </dev/null > "$tmp/migration" 2>&1
+run migrate-caddy </dev/null >> "$tmp/migration" 2>&1
+grep -Fq 'DocTrace 已就绪：https://1.1.1.1' "$tmp/migration"
+grep -Fxq '# custom setting' "$DOCTRACE_HOME/app/compose.yaml"
+grep -Fxq '  caddy:' "$DOCTRACE_HOME/app/compose.yaml"
+[[ $(grep -c ' rm -sf web$' "$tmp/docker-calls") == 1 ]]
+cmp install.sh "$DOCTRACE_HOME/install.sh"
+cmp deploy/linux/Caddyfile "$DOCTRACE_HOME/app/DocTrace-frontend/Caddyfile"
+cmp deploy/linux/compose.https.yaml "$DOCTRACE_HOME/app/compose.https.yaml"
+cmp "$tmp/before-caddy" "$DOCTRACE_HOME/secrets.env"
+echo 'PASS: HTTP and HTTPS modes, Caddy migration and rollback, port checks, credentials, model options, build inputs, retry and volume protection'

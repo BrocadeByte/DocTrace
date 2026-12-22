@@ -1,7 +1,11 @@
 {
 	admin off
 	skip_install_trust
-	default_sni {$DT_HTTPS_HOST}
+	default_sni {$DT_HTTPS_HOST:localhost}
+}
+
+# 纯 HTTP 使用 :80，保留安装时选择的宿主机端口和绑定地址。
+(http) {
 }
 
 (local) {
@@ -23,7 +27,27 @@
 	}
 }
 
-{$DT_HTTPS_HOST} {
-	import {$DT_HTTPS_MODE}
-	reverse_proxy web:80
+{$DT_HTTPS_HOST::80} {
+	import {$DT_HTTPS_MODE:http}
+
+	@api path /api /api/*
+	handle @api {
+		# 提前拒绝已知超限的请求，流式上传仍由 request_body 限制。
+		@oversize expression `{http.request.header.Content-Length} != "" && int({http.request.header.Content-Length}) > 62914560`
+		respond @oversize 413
+		request_body {
+			max_size 60MiB
+		}
+		reverse_proxy backend:8080 {
+			transport http {
+				read_timeout 660s
+			}
+		}
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
 }

@@ -5,6 +5,6 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-FROM nginx:1.28-alpine
-COPY --from=build /source/dist/ /usr/share/nginx/html/
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+FROM caddy:2.11-alpine
+COPY --from=build /source/dist/ /srv/
+COPY Caddyfile /etc/caddy/Caddyfile
