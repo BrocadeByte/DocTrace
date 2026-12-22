@@ -259,6 +259,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/
 | --- | --- | --- |
 | Linux 本机 | `1` 或直接回车 | http://127.0.0.1:18081 |
 | Windows 宿主机访问虚拟机 | `2` 局域网访问 | `http://虚拟机IP:18081` |
+| 云服务器公网访问 | `3` 公网 HTTPS，自动签发和续期 | `https://你的域名` 或 `https://公网IPv4` |
+| 先在内网测试 HTTPS | `4` 内网 HTTPS，导入本地 CA | `https://内网IPv4` 或 `https://localhost` |
 
 看到「DocTrace 已就绪」后，打开网页注册账号。如果改过端口，请使用实际端口。选项 `2` 会监听所有 IPv4 网卡，仅在可信网络中使用。
 

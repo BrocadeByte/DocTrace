@@ -1,0 +1,29 @@
+{
+	admin off
+	skip_install_trust
+	default_sni {$DT_HTTPS_HOST}
+}
+
+(local) {
+	tls internal
+}
+
+(domain) {
+	tls {
+		issuer acme https://acme-v02.api.letsencrypt.org/directory
+	}
+}
+
+(public-ip) {
+	tls {
+		issuer acme https://acme-v02.api.letsencrypt.org/directory {
+			profile shortlived
+			disable_tlsalpn_challenge
+		}
+	}
+}
+
+{$DT_HTTPS_HOST} {
+	import {$DT_HTTPS_MODE}
+	reverse_proxy web:80
+}

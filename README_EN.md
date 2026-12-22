@@ -263,6 +263,8 @@ Enter the endpoints, model names and API keys for chat and **512-dimensional emb
 | --- | --- | --- |
 | On the Linux host | `1` or Enter | http://127.0.0.1:18081 |
 | On the host computer of a Linux VM | `2` for LAN access | `http://<VM-IP>:18081` |
+| Public cloud server | `3` for HTTPS with automatic issuance and renewal | `https://<domain>` or `https://<public-IPv4>` |
+| Private network HTTPS testing | `4` for HTTPS with a local CA | `https://<private-IPv4>` or `https://localhost` |
 
 Once DocTrace is ready, open the page and register an account. Use your chosen port if you changed the default. Option 2 listens on all IPv4 interfaces over HTTP. Use it only on a trusted network.
 

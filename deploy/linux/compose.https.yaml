@@ -1,0 +1,27 @@
+services:
+  backend:
+    environment:
+      REFRESH_COOKIE_SECURE: "true"
+
+  web:
+    ports: !reset []
+
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    depends_on:
+      - web
+    environment:
+      DT_HTTPS_HOST: ${DT_HTTPS_HOST:?missing HTTPS host}
+      DT_HTTPS_MODE: ${DT_HTTPS_MODE:?missing HTTPS mode}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

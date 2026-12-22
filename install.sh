@@ -17,6 +17,8 @@ project=doctrace
 action=${1:-install}
 cfg="$dir/secrets.env"
 work=
+https_host=
+https_mode=
 cleanup() {
     if [[ -n $work && $work == "$dir"/.stage.* && -d $work ]]; then
         rm -rf -- "$work"
@@ -28,9 +30,11 @@ trap 'exit 130' INT TERM
 compose() {
     # 不把配置当 shell 脚本执行，避免外部同名变量覆盖已保存的数据库密码。
     local var
+    local -a files=(-f "$dir/app/compose.yaml")
+    if [[ -n $https_host ]]; then files+=(-f "$dir/app/compose.https.yaml"); fi
     for var in "${!DT_@}"; do unset "$var"; done
     unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES
-    docker compose --project-name "$project" --env-file "$cfg" -f "$dir/app/compose.yaml" "$@"
+    docker compose --project-name "$project" --env-file "$cfg" "${files[@]}" "$@"
 }
 
 # 仅接受单行值，Compose 单引号保护美元符、井号和空格。
@@ -113,33 +117,98 @@ credential() {
 open_terminal() {
     exec 3<>/dev/tty || die '需要交互终端，请从终端执行 bash install.sh'
 }
+
+ipv4() {
+    local octet part='(0|[1-9][0-9]{0,2})'
+    [[ $1 =~ ^$part\.$part\.$part\.$part$ ]] || return 1
+    local -a octets
+    IFS=. read -r -a octets <<< "$1"
+    for octet in "${octets[@]}"; do
+        (( octet <= 255 )) || return 1
+    done
+}
+
+local_host() {
+    [[ $1 == localhost ]] || {
+        ipv4 "$1" && [[ $1 =~ ^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]]
+    }
+}
+
+https_mode_for() {
+    local label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?' tld='[a-z]([a-z0-9-]{0,61}[a-z0-9])?'
+    if [[ $1 == local ]]; then
+        local_host "$2" || return 1
+        echo local
+    elif ipv4 "$2"; then
+        ! local_host "$2" || return 1
+        echo public-ip
+    elif [[ ${#2} -le 253 && $2 =~ ^($label\.)+$tld$ ]]; then
+        echo domain
+    else
+        return 1
+    fi
+}
+
+ask_https() {
+    local type=$1 port
+    if [[ -z $https_host ]] && command -v ss >/dev/null; then
+        for port in 80 443; do
+            [[ -z $(ss -H -ltn "sport = :$port") ]] || die "TCP $port 已被占用，请先确认现有入口的处理方式"
+        done
+    fi
+    if [[ $type == local ]]; then
+        printf '使用本地 CA，客户端需信任导出的根证书。仅在可信网络测试。\n'
+    else
+        printf '请将域名解析到服务器，或使用服务器的公网 IPv4。公网须能直达 TCP 80 和 443。\n'
+    fi
+    while true; do
+        if [[ $type == local ]]; then
+            ask '请输入测试机的内网 IPv4 或 localhost'
+        else
+            ask '请输入公网域名或公网 IPv4'
+        fi
+        https_host=${answer,,}
+        if https_mode=$(https_mode_for "$type" "$https_host"); then return; fi
+        printf '地址无效，请输入裸地址，不带协议、端口或路径。\n' >&2
+    done
+}
+
 configure() {
     local provider model embed_model embed_url embed_key embed_path
     local answer choice_url port bind chat_key='' dash_key='' chat_url=https://api.openai.com
     local dash_url=https://dashscope.aliyuncs.com vision=true vision_url='' vision_model='' vision_key='' web=false web_key=''
     open_terminal
-    info '1/6 访问方式（HTTP，不申请证书）'
+    info '1/6 访问方式'
     printf '%s\n' \
         '  1. 仅本机访问（默认）' \
         '     适合本机测试或同机反向代理。装在虚拟机里时，宿主机浏览器无法直接访问。' \
         '  2. 局域网访问' \
         '     从 Windows 等宿主机访问虚拟机时选此项，使用虚拟机 IP 和网页端口。' \
-        '     将监听所有 IPv4 网卡，请限制访问范围，避免暴露到公网。'
-    choice '请选择访问方式' 1 12
+        '     将监听所有 IPv4 网卡，请限制访问范围，避免暴露到公网。' \
+        '  3. 公网 HTTPS（Let’s Encrypt 免费证书，自动续期）' \
+        '  4. 内网 HTTPS 测试（本地 CA）'
+    choice '请选择访问方式' 1 1234
     bind=127.0.0.1
-    if [[ $answer == 2 ]]; then bind=0.0.0.0; fi
-    while true; do
-        ask '网页端口' 18081
-        if [[ $answer =~ ^[1-9][0-9]{0,4}$ ]] && ((answer >= 1024 && answer <= 65535)); then
-            port=$answer
-            if command -v ss >/dev/null && [[ -n $(ss -H -ltn "sport = :$port") ]]; then
-                printf '端口被占用，请另选。\n' >&2
-                continue
+    port=18081
+    case $answer in
+        2) bind=0.0.0.0 ;;
+        3) ask_https public ;;
+        4) ask_https local ;;
+    esac
+    if [[ -z $https_host ]]; then
+        while true; do
+            ask '网页端口' 18081
+            if [[ $answer =~ ^[1-9][0-9]{0,4}$ ]] && ((answer >= 1024 && answer <= 65535)); then
+                port=$answer
+                if command -v ss >/dev/null && [[ -n $(ss -H -ltn "sport = :$port") ]]; then
+                    printf '端口被占用，请另选。\n' >&2
+                    continue
+                fi
+                break
             fi
-            break
-        fi
-        printf '请输入 1024 到 65535 之间的端口。\n' >&2
-    done
+            printf '请输入 1024 到 65535 之间的端口。\n' >&2
+        done
+    fi
     info '2/6 对话模型（所有 Key 均隐藏输入）'
     choice '1 OpenAI 兼容接口（含 DeepSeek） / 2 阿里云 DashScope 原生接口' 1 12
     if [[ $answer == 1 ]]; then
@@ -183,12 +252,18 @@ configure() {
     credential 'MinIO 用户名' storage_user 10; access=$answer
     credential 'MinIO 密码' password 24; secret=$answer
     credential 'JWT 签名密钥' jwt 32; jwt=$answer
-    printf '\n目录 %s，网页 %s:%s，对话 %s，向量 %s，视觉 %s，联网 %s\n' "$dir" "$bind" "$port" "$model" "$embed_model" "$vision" "$web"
+    local endpoint="http://$bind:$port"
+    if [[ -n $https_host ]]; then endpoint="https://$https_host"; fi
+    printf '\n目录 %s，网页 %s，对话 %s，向量 %s，视觉 %s，联网 %s\n' "$dir" "$endpoint" "$model" "$embed_model" "$vision" "$web"
     choice '保存配置并开始部署？1 是 / 2 取消' 1 12
     [[ $answer == 1 ]] || exit 0
     exec 3>&-
     save_value DT_PORT "$port"
     save_value DT_BIND "$bind"
+    if [[ -n $https_host ]]; then
+        save_value DT_HTTPS_HOST "$https_host"
+        save_value DT_HTTPS_MODE "$https_mode"
+    fi
     save_value DT_DB_USER "$db_user"
     save_value DT_DB_PASSWORD "$password"
     save_value DT_JWT "$jwt"
@@ -235,6 +310,7 @@ prepare_source() {
             DocTrace-frontend/{package.json,package-lock.json,index.html,env.d.ts,tsconfig*.json,vite.config.ts,src,public}
     ) | tar -xf - -C "$dest"
     cp "$src/deploy/linux/compose.yaml" "$dest/"
+    cp "$src/deploy/linux/compose.https.yaml" "$src/deploy/linux/Caddyfile" "$dest/"
     cp "$src/deploy/linux/backend.Dockerfile" "$dest/DocTrace-backend/Dockerfile.linux"
     cp "$src/deploy/linux/frontend.Dockerfile" "$dest/DocTrace-frontend/Dockerfile.linux"
     cp "$src/deploy/linux/nginx.conf" "$dest/DocTrace-frontend/"
@@ -254,43 +330,106 @@ check_tools() {
     docker compose up --help | grep -F -- '--wait-timeout' >/dev/null || die '请升级到支持 --wait-timeout 的 Docker Compose v2'
 }
 
+site_ready() {
+    local host=$1
+    shift
+    curl --noproxy '*' "$@" -fsS --max-time 4 "$host/" 2>/dev/null | grep -i '<div id="app"' >/dev/null &&
+        [[ $(curl --noproxy '*' "$@" -s --max-time 4 -o /dev/null -w '%{http_code}' "$host/api/auth/me") == 401 ]]
+}
+
+ready_https() {
+    local url="https://$https_host" ca='' i
+    local -a opts=(--connect-to "$https_host:443:127.0.0.1:443")
+    info '等待 HTTPS 证书并检查网页和 API'
+    if [[ $https_mode == local ]]; then
+        if [[ -z $work ]]; then work=$(mktemp -d "$dir/.stage.XXXXXXXX"); fi
+        ca="$work/local-ca.crt"
+        opts+=(--cacert "$ca")
+    fi
+    for ((i=0; i<30; i++)); do
+        if [[ -n $ca && ! -s $ca ]]; then
+            if ! compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > "$ca" 2>/dev/null; then
+                : > "$ca"
+            fi
+        fi
+        if site_ready "$url" "${opts[@]}"; then
+            info "DocTrace 已就绪：$url"
+            if [[ -n $ca ]]; then
+                mv "$ca" "$dir/local-ca.crt"
+                printf '内网测试请在客户端信任根证书  %s/local-ca.crt\n' "$dir"
+            else
+                printf '本机证书和 API 检查通过，请从外网浏览器打开 %s 验证访问。\n' "$url"
+            fi
+            return
+        fi
+        sleep 2
+    done
+    die "HTTPS 尚未通过检查。运行 bash $dir/install.sh logs 查看 Caddy 日志，核对访问地址与端口，再运行 start"
+}
+
 ready() {
-    local port bind host ip code i
+    if [[ -n $https_host ]]; then ready_https; return; fi
+    local port bind host ip i
     port=$(sed -n "s/^DT_PORT='\\([0-9]*\\)'$/\\1/p" "$cfg")
     bind=$(sed -n "s/^DT_BIND='\\([0-9.]*\\)'$/\\1/p" "$cfg")
     [[ $port =~ ^[0-9]+$ && ( $bind == 127.0.0.1 || $bind == 0.0.0.0 ) ]] || die '请检查 secrets.env 的端口与监听地址'
     host="http://127.0.0.1:$port"
     for ((i=0; i<30; i++)); do
-        if curl --noproxy '*' -fsS --max-time 4 "$host/" 2>/dev/null | grep -i '<div id="app"' >/dev/null; then
-            code=$(curl --noproxy '*' -s --max-time 4 -o /dev/null -w '%{http_code}' "$host/api/auth/me" || true)
-            if [[ $code == 401 ]]; then
-                info 'DocTrace 已就绪（本机网页和 API 检查通过）'
-                if [[ $bind == 0.0.0.0 ]]; then
-                    # 排除常见容器网桥，列出候选地址。外部可达性仍需在宿主机验证。
-                    local addresses
-                    addresses=$(ip -o -4 addr show scope global 2>/dev/null | awk '
-                        $2 !~ /^(docker[0-9]+|br-|veth|virbr)/ { split($4, a, "/"); print a[1] }
-                    ' || true)
-                    if [[ -n $addresses ]]; then
-                        for ip in $addresses; do
-                            printf '局域网候选地址  http://%s:%s\n' "$ip" "$port"
-                        done
-                    else
-                        printf '局域网访问  http://<服务器或虚拟机的 IPv4 地址>:%s\n' "$port"
-                    fi
-                    printf '请在宿主机浏览器验证访问。当前监听所有 IPv4 网卡。\n'
+        if site_ready "$host"; then
+            info 'DocTrace 已就绪（本机网页和 API 检查通过）'
+            if [[ $bind == 0.0.0.0 ]]; then
+                # 排除常见容器网桥，列出候选地址。外部可达性仍需在宿主机验证。
+                local addresses
+                addresses=$(ip -o -4 addr show scope global 2>/dev/null | awk '
+                    $2 !~ /^(docker[0-9]+|br-|veth|virbr)/ { split($4, a, "/"); print a[1] }
+                ' || true)
+                if [[ -n $addresses ]]; then
+                    for ip in $addresses; do
+                        printf '局域网候选地址  http://%s:%s\n' "$ip" "$port"
+                    done
                 else
-                    printf '仅本机访问  %s\n' "$host"
-                    printf '如需从宿主机访问虚拟机，请将 secrets.env 中的 DT_BIND 改为 0.0.0.0 后运行 start。\n'
+                    printf '局域网访问  http://<服务器或虚拟机的 IPv4 地址>:%s\n' "$port"
                 fi
-                printf '首页可注册账号。请通过上传一份文档并提问验证模型配置。\n'
-                printf '管理命令  bash %q status | start | stop | restart | logs\n' "$dir/install.sh"
-                return
+                printf '请在宿主机浏览器验证访问。当前监听所有 IPv4 网卡。\n'
+            else
+                printf '仅本机访问  %s\n' "$host"
+                printf '如需从宿主机访问虚拟机，请将 secrets.env 中的 DT_BIND 改为 0.0.0.0 后运行 start。\n'
             fi
+            printf '首页可注册账号。请通过上传一份文档并提问验证模型配置。\n'
+            printf '管理命令  bash %q status | start | stop | restart | logs\n' "$dir/install.sh"
+            return
         fi
         sleep 2
     done
     die "网页或 API 未通过检查，运行 bash $dir/install.sh logs 查看日志"
+}
+
+enable_https() {
+    local answer source_dir script=${BASH_SOURCE[0]}
+    source_dir=$(cd "$(dirname "$script")" && pwd)/deploy/linux
+    if [[ ! -f $source_dir/compose.https.yaml ]]; then source_dir="$dir/app"; fi
+    [[ -f $source_dir/compose.https.yaml && -f $source_dir/Caddyfile ]] ||
+        die '请从新版源码目录运行 bash install.sh enable-https'
+    open_terminal
+    choice '启用 HTTPS：1 公网证书 / 2 内网测试' 1 12
+    if [[ $answer == 1 ]]; then ask_https public; else ask_https local; fi
+    exec 3>&-
+
+    work=$(mktemp -d "$dir/.stage.XXXXXXXX")
+    sed '/^DT_HTTPS_HOST=/d; /^DT_HTTPS_MODE=/d' "$cfg" > "$work/secrets.env"
+    save_value DT_HTTPS_HOST "$https_host"
+    save_value DT_HTTPS_MODE "$https_mode"
+    if [[ $source_dir != "$dir/app" ]]; then
+        cp "$source_dir/compose.https.yaml" "$source_dir/Caddyfile" "$dir/app/"
+    fi
+    (cfg="$work/secrets.env"; compose config -q) || die '无法应用 HTTPS 配置，请升级 Docker Compose v2'
+    mv "$work/secrets.env" "$cfg"
+    if [[ ! $script -ef $dir/install.sh ]]; then
+        cp "$script" "$work/install.sh"
+        chmod 700 "$work/install.sh"
+        mv "$work/install.sh" "$dir/install.sh"
+    fi
+    info 'HTTPS 配置已保存，将复用现有服务数据'
 }
 
 # 旧安装只迁移已知的镜像行，保留其他服务、自定义配置和原数据卷。
@@ -321,8 +460,8 @@ repair_storage() {
 
 main() {
     case "$action" in
-        -h|--help|help) echo 'bash install.sh [install|repair-storage|start|stop|restart|status|logs]'; return ;;
-        install|repair-storage|start|stop|restart|status|logs) ;;
+        -h|--help|help) echo 'bash install.sh [install|enable-https|repair-storage|start|stop|restart|status|logs]'; return ;;
+        install|enable-https|repair-storage|start|stop|restart|status|logs) ;;
         *) die '未知命令，请用 --help 查看用法' ;;
     esac
     [[ $(uname -s) == Linux ]] || die '请在 Linux 主机运行'
@@ -357,9 +496,18 @@ main() {
     else
         [[ -f $dir/app/compose.yaml && -O $cfg && ! -L $cfg ]] || die '安装文件不完整，请检查安装目录'
         [[ $(stat -c %a "$cfg") == 600 ]] || die '请将 secrets.env 权限恢复为 600'
+        https_host=$(sed -n "s/^DT_HTTPS_HOST='\([^']*\)'$/\1/p" "$cfg")
+        https_mode=$(sed -n "s/^DT_HTTPS_MODE='\([^']*\)'$/\1/p" "$cfg")
+        if [[ -n $https_host || -n $https_mode ]]; then
+            local type=public
+            if [[ $https_mode == local ]]; then type=local; fi
+            [[ -n $https_mode && $(https_mode_for "$type" "$https_host") == "$https_mode" ]] ||
+                die '请检查 secrets.env 的 HTTPS 地址与模式'
+        fi
         if [[ $action == install ]]; then info '检测到已有安装，复用原源码、数据卷和配置'; fi
     fi
     case "$action" in
+        enable-https) enable_https ;;
         repair-storage) repair_storage ;;
         stop) compose stop; return ;;
         status) compose ps; return ;;

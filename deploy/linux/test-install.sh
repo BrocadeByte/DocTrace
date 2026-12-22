@@ -19,15 +19,21 @@ run() (
   }
   stat() { if [[ $3 == */secrets.env ]]; then echo 600; else echo 700; fi; }
   flock() { :; }
+  ss() { if [[ ${https_busy:-0} == 1 && $* == *':443' ]]; then echo occupied; fi; }
   docker() {
+    if [[ $* == *'compose.https.yaml'* ]]; then printf '%s\n' "$*" >> "$tmp/https-compose"; fi
     case "$*" in
       'compose up --help') echo --wait-timeout ;;
       'volume inspect '*) return 1 ;;
       'volume ls '*) if [[ ${busy:-0} == 1 ]]; then echo doctrace_postgres; fi ;;
       *' up -d '*) if [[ ${fail:-0} == 1 ]]; then return 1; fi ;;
+      *' exec -T caddy cat '*) echo 'mock local root CA' ;;
     esac
   }
   curl() {
+    if [[ $* == *'https://192.168.1.20/'* ]]; then
+      [[ $* == *'--cacert '* && $* == *'--connect-to 192.168.1.20:443:127.0.0.1:443'* ]] || return 1
+    fi
     case "$*" in
       *'/api/auth/me') echo 401 ;;
       *'--noproxy '*) echo '<div id="app"></div>' ;;
@@ -102,4 +108,30 @@ grep -q "DT_ACCESS='storage_user'" "$cfgfile"
 grep -q "DT_SECRET='custom-storage-example'" "$cfgfile"
 grep -q "DT_JWT='example-only-32-or-more-characters-here'" "$cfgfile"
 if grep -Eq 'custom-db-example|custom-storage-example|example-only-32|dash-example' "$tmp/dash"; then exit 1; fi
-echo 'PASS: access modes, storage migration, random and custom credentials, providers, ports, URL normalization, optional features, cancellation, credential isolation, build inputs, retry and volume protection'
+
+# 旧安装启用 HTTPS 时保留 Compose 基础文件和全部已有配置。
+mv "$DOCTRACE_HOME/app/compose.https.yaml" "$DOCTRACE_HOME/app/Caddyfile" "$tmp/"
+cp "$cfgfile" "$tmp/before-https"
+if (https_busy=1 run enable-https <<< $'2\n192.168.1.20') >"$tmp/blocked" 2>&1; then exit 1; fi
+grep -q 'TCP 443 已被占用' "$tmp/blocked"
+cmp "$cfgfile" "$tmp/before-https"
+run enable-https <<< $'2\n192.168.1.20' >"$tmp/local-https" 2>&1
+grep -Fxq "DT_HTTPS_HOST='192.168.1.20'" "$cfgfile"
+grep -Fxq "DT_HTTPS_MODE='local'" "$cfgfile"
+grep -Fq 'DocTrace 已就绪：https://192.168.1.20' "$tmp/local-https"
+grep -Fxq 'mock local root CA' "$DOCTRACE_HOME/local-ca.crt"
+cmp "$DOCTRACE_HOME/app/compose.yaml" deploy/linux/compose.yaml
+sed '/^DT_HTTPS_/d' "$cfgfile" | cmp - "$tmp/before-https"
+run status >"$tmp/status" 2>&1
+grep -Eq 'compose\.https\.yaml ps$' "$tmp/https-compose"
+
+# 从公网安装时拒绝内网地址，接受公网 IPv4 并保存短效证书模式。
+export DOCTRACE_HOME="$tmp/public"
+mkdir -p "$DOCTRACE_HOME"
+run install <<< $'3\n192.168.1.20\n1.1.1.1\n2\n\n\ndash-example\n\n\n\nembed-example\n\n\n\n\n\n\n\n1' >"$tmp/public-https" 2>&1
+grep -Fxq "DT_HTTPS_HOST='1.1.1.1'" "$DOCTRACE_HOME/secrets.env"
+grep -Fxq "DT_HTTPS_MODE='public-ip'" "$DOCTRACE_HOME/secrets.env"
+grep -Fq '地址无效' "$tmp/public-https"
+grep -Fq 'DocTrace 已就绪：https://1.1.1.1' "$tmp/public-https"
+[[ ! -e $DOCTRACE_HOME/local-ca.crt ]]
+echo 'PASS: HTTP and HTTPS modes, existing install migration, port checks, credentials, model options, build inputs, retry and volume protection'

@@ -1,14 +1,14 @@
 # Linux 单机部署
 
-适合在自己的 Linux 主机或虚拟机上体验 DocTrace。使用 Docker Compose 单独运行 Nginx、应用后端、PostgreSQL + pgvector、Elasticsearch + IK 和 MinIO。宿主机只映射网页端口，前端和 API 同源，Nginx 为 SSE 关闭代理缓冲。
+适合在自己的 Linux 主机或虚拟机上运行 DocTrace。使用 Docker Compose 单独运行 Nginx、应用后端、PostgreSQL + pgvector、Elasticsearch + IK 和 MinIO。前端和 API 同源，Nginx 为 SSE 关闭代理缓冲。HTTPS 模式由 Caddy 对外提供网页和 API。
 
 ## 运行前
 
-- 需要 Bash、已启动的 [Docker Engine](https://docs.docker.com/engine/install/)、支持 `docker compose up --wait --wait-timeout` 的 [Compose v2 插件](https://docs.docker.com/compose/install/linux/)，以及下方列出的命令和常用 Linux 基础工具。脚本不安装系统软件，不修改防火墙、内核参数或证书。
+- 需要 Bash、已启动的 [Docker Engine](https://docs.docker.com/engine/install/)、支持 `docker compose up --wait --wait-timeout` 的 [Compose v2 插件](https://docs.docker.com/compose/install/linux/)，以及下方列出的命令和常用 Linux 基础工具。HTTPS 模式还需要 Compose 支持 [`!reset`](https://docs.docker.com/reference/compose-file/merge/#reset-value)。脚本不会修改宿主机防火墙、内核参数或证书信任库。
 - 个人试用建议从 **2 核 CPU、4 GB 内存、20 GB 可用磁盘** 起步。首次编译镜像、批量解析文档或与其他服务共用主机时，建议预留更多内存和磁盘空间。
 - 镜像内构建 Java 和 Vue。首次运行需要能访问镜像仓库、Maven、npm、Debian、GitHub、Go 模块代理和 IK 下载源。源码包不含这些依赖。
 - 准备对话和向量服务的 API Key。向量模型需支持 **512 维**，与 `sql/schema.sql` 一致。两个接口可以来自不同供应商。
-- 只在可信网络使用。安装器提供 HTTP，允许用户注册，不自动申请证书。默认仅监听本机。使用局域网选项会绑定所有 IPv4 接口，务必限制访问范围，切勿直接暴露到公网。
+- HTTP 默认仅监听本机。局域网选项会通过 HTTP 绑定所有 IPv4 接口，仅在可信网络使用。云服务器公网访问请选择 HTTPS。
 
 在 Bash 中运行以下命令，检查当前用户能否访问 Docker、Compose 是否支持等待服务就绪，以及本机是否缺少工具。
 
@@ -39,7 +39,7 @@ root 默认使用 `/opt/doctrace`，普通用户使用 `$HOME/.local/share/doctr
 
 | 步骤 | 填写内容 |
 | --- | --- |
-| 访问范围 | 本机选 1。从宿主机访问虚拟机选 2。默认端口 18081 |
+| 访问范围 | 本机 HTTP 选 1，局域网 HTTP 选 2，公网 HTTPS 选 3，内网 HTTPS 测试选 4 |
 | 对话模型 | 选 1 填 OpenAI 兼容服务的根地址、模型名和 Key，或选 2 使用 DashScope 原生接口 |
 | 向量模型 | 默认使用 DashScope 兼容接口与 text-embedding-v3，填写该服务的 Key。其他服务可调整 URL、路径和模型名 |
 | 视觉模型 | 默认关闭图片解析。可复用具备图片理解能力的对话模型，也可单独填写兼容接口 |
@@ -63,6 +63,34 @@ OpenAI 兼容对话服务默认请求 `/v1/chat/completions`。向量接口默�
 | `DT_CHAT_KEY`、`DT_DASH_KEY` | 分别用于 OpenAI 兼容和 DashScope 原生接口，只填所选接口 |
 | `DT_EMBED_KEY` | 向量服务 |
 | `DT_VISION_KEY`、`DT_WEB_KEY` | 仅启用独立视觉服务或联网搜索时填写对应项 |
+
+## HTTPS 签发条件
+
+| 访问地址 | 安装选项 | 签发条件 |
+| --- | --- | --- |
+| 域名 | 3 公网 HTTPS | 能管理该域名的 DNS，将 A 记录指向服务器公网 IPv4。配置 AAAA 时，IPv6 也应能到达同一个入口 |
+| 公网 IPv4 | 3 公网 HTTPS | 不需要域名。Let’s Encrypt 必须能通过该 IP 的 TCP 80 端口完成验证。证书有效期为 160 小时，由 Caddy 自动续期 |
+| 内网 IPv4（如 `192.168.1.20`）或 `localhost` | 4 内网 HTTPS 测试 | Caddy 用本地 CA 签发。无需域名、公网 IP 或公网验证。浏览器所在设备须信任导出的 `local-ca.crt` |
+
+公网模式先在云安全组和服务器防火墙放行 TCP 80 和 443，确保这两个端口由本安装的 Caddy 使用，并允许 Caddy 出站访问 Let’s Encrypt。HTTP 入口会跳转到 HTTPS。自动续期期间，请保留验证通路和 `caddy_data` 卷。两种 HTTPS 模式都由 Caddy 发布 80 和 443，原 Nginx 网页端口在宿主机上取消映射，登录刷新 Cookie 启用 `Secure`。参考 [Let’s Encrypt 验证方式](https://letsencrypt.org/docs/challenge-types/)、[IP 地址证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)和 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)。
+
+可以先在局域网部署并选 4，填 **浏览器能访问的虚拟机内网 IP**。安装完成后，从安装目录复制 `local-ca.crt` 到测试设备，将它导入系统或浏览器的受信任根证书，再打开安装器打印的 HTTPS 地址。只在受控的测试设备信任此证书。也可先用 `curl --cacert local-ca.crt https://192.168.1.20/` 验证，把示例 IP 换成实际地址。
+
+若内网站点也需要浏览器公开信任，可以给自己控制的域名使用 DNS-01 验证。该方式需要通过 DNS 服务商 API 自动更新 TXT 记录，需要单独配置，以上安装选项使用公网直连验证或本地 CA。
+
+### 为已有一键部署启用 HTTPS
+
+用原安装用户在**新版源码根目录**运行：
+
+```bash
+bash install.sh enable-https
+# 自定义安装目录时，使用原路径：
+DOCTRACE_HOME=/srv/doctrace bash install.sh enable-https
+```
+
+选择公网证书或内网测试。脚本复用已安装的应用、凭据与数据卷，更新 Compose 入口并重建必要的容器。如果 80 或 443 已由云面板或其他代理使用，需先确认由哪个入口负责 HTTPS。
+
+若公网签发未完成，检查 `bash /opt/doctrace/install.sh logs` 中的 Caddy 日志，并在修正 DNS 或端口后执行 `start`。要恢复原 HTTP 模式，在安装目录先执行 `bash install.sh stop`，从 `secrets.env` 中删除 `DT_HTTPS_HOST` 和 `DT_HTTPS_MODE` 两行，再执行 `bash install.sh start`。
 
 ## 从宿主机访问虚拟机
 
