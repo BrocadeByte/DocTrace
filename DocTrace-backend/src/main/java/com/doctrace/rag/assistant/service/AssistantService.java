@@ -101,7 +101,7 @@ public class AssistantService {
             throw new BusinessException("确认请求与当前问题不匹配");
         }
         var resolved = pending.resolve(input.answerFor(pending));
-        // 只信任数据库中原轮次的模式与联网授权，恢复请求不能更改检索范围。
+        // 确认后沿用原模式和群组，联网能力由恢复时的服务配置决定。
         var mode = AssistantToolMode.valueOf(row.getToolMode());
         if (resolved.status() == AssistantClarification.Status.ANSWERED && mode == AssistantToolMode.KB_SEARCH) {
             groupMembershipService.requireGroupReadable(row.getGroupId());
@@ -112,8 +112,7 @@ public class AssistantService {
             consume(user, input.sessionId(), row.getId(), resolved);
             return new GenerationContext(user, null, null, null, row.getId(), resolved, row.getId());
         }
-        var request = new AssistantChatRequest(input.sessionId(), resolved.answer(),
-                mode, row.getGroupId(), null, mode == AssistantToolMode.CHAT && resolved.webSearchEnabled());
+        var request = new AssistantChatRequest(input.sessionId(), resolved.answer(), mode, row.getGroupId());
         return create(user, request, resolved, row.getId());
     }
 
@@ -137,8 +136,13 @@ public class AssistantService {
         }
     }
 
-    private GenerationContext create(Long user, AssistantChatRequest request, AssistantClarification card, Long cardId) {
-        runtime.requireChat(runtime.current());
+    private GenerationContext create(Long user, AssistantChatRequest input, AssistantClarification card, Long cardId) {
+        var models = runtime.current();
+        runtime.requireChat(models);
+        // 新消息、重试和澄清恢复共用本轮快照。旧客户端传来的开关不决定普通对话的工具权限。
+        boolean web = input.toolMode() == AssistantToolMode.CHAT && models.web() != null;
+        var request = new AssistantChatRequest(input.sessionId(), input.message(), input.toolMode(),
+                input.groupId(), input.retryMessageId(), web);
         Long questionId;
         if (request.retryMessageId() == null) {
             questionId = assistantConversationService.saveUserMessage(user, new AssistantMessageCreateDTO(

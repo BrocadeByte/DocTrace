@@ -12,6 +12,10 @@ import com.doctrace.rag.assistant.service.AssistantConversationService;
 import com.doctrace.rag.assistant.support.config.AssistantPromptContextBuilder;
 import com.doctrace.rag.assistant.support.config.AssistantRunnableConfigFactory;
 import com.doctrace.rag.common.exception.BusinessException;
+import com.doctrace.rag.engine.web.WebSearchProperties;
+import com.doctrace.rag.engine.web.WebSearchProvider;
+import com.doctrace.rag.engine.web.WebSearchService;
+import com.doctrace.rag.settings.AiRuntime;
 import com.doctrace.rag.qa.rag.RetrievedEvidenceBundle;
 import com.doctrace.rag.qa.rag.RetrievalStatus;
 import com.doctrace.rag.qa.service.QaRetrievalService;
@@ -52,11 +56,15 @@ class AssistantInterruptTest {
     private final List<Prompt> prompts = new ArrayList<>();
 
     private AssistantAgentFacade agent(AssistantCheckpointStore store) {
+        return agent(store, mock(WebSearchService.class));
+    }
+
+    private AssistantAgentFacade agent(AssistantCheckpointStore store, WebSearchService web) {
         when(history.loadConversationContext(1L, 101L, 10))
                 .thenReturn(new AssistantConversationService.AssistantConversationContext(null, null, null, List.of()));
         return new AssistantAgentFacade(new AssistantReactAgentFactory(model,
                 new AssistantShortTermMemoryHook(history), new AssistantKnowledgeBaseTool(retrieval)),
-                new AssistantRunnableConfigFactory(), new AssistantPromptContextBuilder(), store, new ObjectMapper(), mock(com.doctrace.rag.engine.web.WebSearchService.class));
+                new AssistantRunnableConfigFactory(), new AssistantPromptContextBuilder(), store, new ObjectMapper(), web);
     }
 
     private AssistantMessage.ToolCall ask() {
@@ -217,6 +225,42 @@ class AssistantInterruptTest {
         var text = new AssistantChatRequest(101L, "你好", AssistantToolMode.CHAT, null);
         assertThat(agent(store).execute(1L, text, null, null).clarification()).isNull();
         verifyNoInteractions(store, retrieval);
+    }
+
+    @Test
+    void chatWithWebCanAnswerDirectlyOrClarifyBeforeSearching() {
+        var runtime = mock(AiRuntime.class);
+        var models = mock(AiRuntime.Snapshot.class);
+        var provider = mock(WebSearchProvider.class);
+        when(runtime.current()).thenReturn(models);
+        when(models.web()).thenReturn(provider);
+        var store = mock(AssistantCheckpointStore.class);
+        var facade = agent(store, new WebSearchService(new WebSearchProperties(), runtime));
+        var hello = new AssistantChatRequest(101L, "你好", AssistantToolMode.CHAT, null, null, true);
+        var query = new AssistantChatRequest(101L, "查公开的调修政策", AssistantToolMode.CHAT, null, null, true);
+        var searchWeb = new AssistantMessage.ToolCall("web_1", "function", "webSearch",
+                """
+                {"queries":["调薪政策"]}
+                """);
+        var answer = new ChatResponse(List.of(new Generation(new AssistantMessage("公开资料 [W1]"))));
+        script(response(), response(ask()), response(searchWeb), answer);
+        assertThat(facade.execute(1L, hello, null, null).webCitations()).isEmpty();
+        var card = facade.execute(1L, query, null, null).clarification();
+        assertThat(card.webSearchEnabled()).isTrue();
+        verifyNoInteractions(provider, retrieval);
+
+        var saved = ArgumentCaptor.forClass(Checkpoint.class);
+        verify(store).save(any(), saved.capture());
+        when(store.load(any())).thenReturn(saved.getValue());
+        when(provider.search(eq("调薪政策"), anyInt())).thenReturn(List.of(
+                new WebSearchProvider.Page("政策", "https://example.org/news", "公告", "")));
+        var progress = new ArrayList<String>();
+        var result = facade.execute(1L, query, card.resolve("调薪"), ignored -> {}, reactor.core.publisher.Mono.never(), progress::add);
+        verify(provider).search(eq("调薪政策"), anyInt());
+        verifyNoInteractions(retrieval);
+        assertThat(progress).anyMatch(step -> step.contains("正在搜索"));
+        assertThat(result.webCitations()).singleElement().satisfies(source ->
+                assertThat(source.url()).isEqualTo("https://example.org/news"));
     }
 
     @Test

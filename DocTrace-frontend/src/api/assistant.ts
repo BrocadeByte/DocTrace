@@ -252,9 +252,3 @@ export async function stopGeneration(sessionId: number, runId: string) {
   if (!data.success) throw new Error(data.message ?? '停止失败')
   return data.data
 }
-
-// 只查询服务是否可用，地址和密钥始终保留在后端。
-export async function fetchWebCapability() {
-  const { data } = await http.get<ApiResponse<{ webSearch: boolean }>>('/assistant/chat/capabilities')
-  return data.data.webSearch
-}

@@ -130,6 +130,10 @@ public class AssistantPromptContextBuilder {
                     """);
         }
 
+        if (toolMode == AssistantToolMode.CHAT && !webEnabled) {
+            builder.append("当前无法联网。需要实时资料时说明无法核实，不要声称已经搜索或阅读网页。\n");
+        }
+
         // 同一模式的规则保持相同前缀，最后再写入本次会话的标识。
         builder.append(System.lineSeparator()).append("当前会话ID：").append(sessionId);
         if (groupId != null) {

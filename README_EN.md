@@ -89,7 +89,7 @@ It is **not a simple "search + GPT wrapper"**. DocTrace implements key stages su
 
 Built on the **Spring AI Alibaba ReactAgent** graph execution engine, DocTrace supports:
 
-- **Dual-mode switching**: pure chat (`CHAT`) and knowledge base retrieval (`KB_SEARCH`) can switch dynamically within the same session.
+- **Dual-mode switching**: switch between regular chat (`CHAT`) and knowledge base retrieval (`KB_SEARCH`) in the same session. Once an administrator enables web access, regular chat can search and read public pages as needed. Both modes support `askUser` for clarification. Knowledge base mode only searches group documents.
 - **Tool orchestration**: the Agent decides whether to call retrieval tools, with at most one retrieval call per turn to avoid waste.
 - **SSE streaming output**: model responses are streamed token by token to the frontend for a zero-wait experience.
 - **Short-term memory**: three-level progressive compression (session memory -> compact summary -> runtime truncation) keeps long conversations usable within limited context windows.
@@ -192,7 +192,7 @@ graph TB
 ### AI Assistant
 
 - **ReactAgent graph execution engine**: a complete "think -> tool call -> generate response" flow.
-- **CHAT / KB_SEARCH dual modes**: pure conversation or knowledge base retrieval, dynamically switchable inside one session.
+- **CHAT / KB_SEARCH dual modes**: regular chat with on-demand web tools or knowledge base retrieval, switchable within one session.
 - **BEFORE_MODEL hook**: automatically injects context before model calls (`compact summary -> session memory -> recent messages`).
 - **Three-level short-term memory compression**:
   - L1 session memory: incremental LLM summaries that preserve key facts and decisions.

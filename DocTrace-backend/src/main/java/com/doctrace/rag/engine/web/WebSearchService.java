@@ -33,7 +33,7 @@ public class WebSearchService {
 
     public WebTools newRound(String input, Consumer<String> progress) {
         WebSearchProvider selected = provider.get();
-        if (selected == null) throw new BusinessException("联网服务不可用，请关闭联网或检查服务端配置");
+        if (selected == null) throw new BusinessException("联网服务不可用，请联系管理员检查服务配置");
         return new WebTools(this, selected, settings, input, progress);
     }
 

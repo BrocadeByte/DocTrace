@@ -23,7 +23,7 @@ public record AssistantChatRequest(
         String message,
         /**
          * 工具模式，指定当前对话的工作模式
-         * <p>必填，可选值：{@link AssistantToolMode#CHAT 纯对话模式}、{@link AssistantToolMode#KB_SEARCH 知识库检索模式}</p>
+         * <p>必填，可选值：{@link AssistantToolMode#CHAT 普通对话模式}、{@link AssistantToolMode#KB_SEARCH 知识库检索模式}</p>
          */
         @NotNull(message = "toolMode 不能为空")
         AssistantToolMode toolMode,
@@ -34,6 +34,7 @@ public record AssistantChatRequest(
         @Positive(message = "groupId 非法")
         Long groupId,
         @Positive Long retryMessageId,
+        // 兼容旧请求。执行时由服务端按当前模式与系统配置重新计算。
         boolean webSearchEnabled
 ) {
     public AssistantChatRequest(Long sessionId, String message, AssistantToolMode toolMode, Long groupId) {

@@ -6,7 +6,7 @@ package com.doctrace.rag.assistant.model.enums;
  */
 public enum AssistantToolMode {
     /**
-     * 纯对话模式，不使用知识库工具，仅基于模型自身知识进行对话
+     * 普通对话模式，服务可用时由助手按需搜索和阅读网页
      */
     CHAT,
     /**

@@ -5,8 +5,6 @@ import type { VisibleGroup } from '@/stores/app'
 import ModeSwitcher from './ModeSwitcher.vue'
 
 const props = defineProps<{
-  webEnabled: boolean
-  webAvailable: boolean
   disabled: boolean
   loadingHistory: boolean
   stopping: boolean
@@ -17,7 +15,6 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  'update:webEnabled': [enabled: boolean]
   submit: [text: string]
   abort: []
   'update:mode': [mode: AssistantToolMode]
@@ -41,7 +38,7 @@ const placeholder = computed(() => {
   if (kbBlocked.value) return '请先选择要检索的知识库群组'
   if (props.streaming) return '正在接收回答…（按 Esc 中断）'
   return props.mode === 'CHAT'
-    ? '和 DocTrace 聊点什么？'
+    ? '和 DocTrace 聊点什么？助手可能按需联网'
     : '向知识库提问…'
 })
 
@@ -97,15 +94,6 @@ defineExpose({ focus, setText })
         <div class="acx__meta">
           <ModeSwitcher :mode="mode" :disabled="disabled || streaming" @update:mode="(m) => emit('update:mode', m)" />
 
-          <button v-if="!isKb" type="button" class="acx__web"
-            :aria-pressed="webEnabled" :disabled="disabled || streaming || !webAvailable"
-            :title="webAvailable ? '允许助手按需搜索和阅读公开网页，查询词或网址会发送至第三方' : '未配置联网服务，请联系管理员'"
-            @click="emit('update:webEnabled', !webEnabled)">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
-              <circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.4" ry="10"/><path d="M2 12h20"/>
-            </svg>
-            联网搜索
-          </button>
           <!-- KB picker (only in KB_SEARCH) -->
           <div v-if="isKb" class="acx__kb">
             <svg class="acx__kb-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -244,14 +232,6 @@ defineExpose({ focus, setText })
 }
 
 /* Meta */
-.acx__web {
-  display: inline-flex; gap: 6px; align-items: center; border-radius: 18px;
-  font: inherit; font-size: 13px; font-weight: 500; padding: 6px 12px;
-  border: 1px solid #cdd5e6; color: #52637e; background: transparent; cursor: pointer;
-}
-.acx__web[aria-pressed="true"] { background: #edf0ff; border-color: #818cf8; color: #414fc7; }
-.acx__web:disabled { opacity: .55; cursor: not-allowed; }
-.acx__web:enabled:hover { border-color: #6366f1; }
 .acx__meta {
   display: flex;
   align-items: center;

@@ -24,7 +24,7 @@
  * 助手工具模式
  *
  * Assistant Agent 每次对话需指定一种工具模式，决定其可调用的工具集：
- * - `CHAT`：自由对话模式，Agent 可以搜索知识库、计算、调用外部 API
+ * - `CHAT`：普通对话模式，服务可用时按需搜索和阅读网页
  * - `KB_SEARCH`：知识库检索模式，限定在指定群组知识库中搜索并生成带引用回答
  */
 export type AssistantToolMode = 'CHAT' | 'KB_SEARCH'
@@ -137,7 +137,7 @@ export interface AssistantMessageItem {
    * 关联的知识库群组 ID
    *
    * 仅在 KB_SEARCH 模式下有效，标识本次搜索限定的群组范围。
-   * CHAT 模式下也允许传入 groupId，Agent 可据此搜索特定群组的知识库。
+   * CHAT 模式不关联知识库群组。
    */
   groupId: number | null
   /** 消息文本内容（Markdown 格式） */
@@ -217,7 +217,6 @@ export interface WebCitation {
 }
 
 export interface AssistantChatPayload {
-  webSearchEnabled?: boolean
   retryMessageId?: number
   /** 目标会话 ID */
   sessionId: number
@@ -228,7 +227,7 @@ export interface AssistantChatPayload {
   /**
    * 限定搜索的知识库群组 ID
    *
-   * KB_SEARCH 模式下必传，CHAT 模式下可选。
+   * KB_SEARCH 模式下必传，CHAT 模式下留空。
    * 传入后 Agent 在该群组的知识库范围内搜索文档。
    */
   groupId?: number | null

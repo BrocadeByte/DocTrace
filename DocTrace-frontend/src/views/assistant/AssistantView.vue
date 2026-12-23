@@ -10,7 +10,6 @@ import { fetchGroups } from '@/api/group'
 import { extractApiError } from '@/api/http'
 import {
   createAssistantSession,
-  fetchWebCapability,
   deleteAssistantSession,
   fetchAssistantSessions,
   fetchAssistantConversationContext,
@@ -51,10 +50,6 @@ const activeSession = computed(() =>
 
 // ── Mode + KB ──
 const mode = ref<AssistantToolMode>('CHAT')
-const webAvailable = ref(false)
-const webEnabled = ref(false)
-// 切换模式时不把原会话的联网授权带入知识库。
-watch(mode, value => { if (value !== 'CHAT') webEnabled.value = false }, { flush: 'sync' })
 const selectedGroupId = ref<number | null>(appStore.currentGroupId)
 
 const selectedGroupName = computed(() => {
@@ -79,7 +74,6 @@ watch(activeSessionId, id => {
   void router.replace({query: {...route.query, sessionId: id ?? undefined}})
 }, {flush:'sync'})
 onBeforeUnmount(() => {
-  window.removeEventListener('focus', refreshWebCapability)
   disposed = true
   historyVersion++
   window.clearInterval(poll)
@@ -175,7 +169,6 @@ async function loadSessionHistory(sessionId: number) {
     if (pending) {
       pending.streaming = !!tail?.streaming
       mode.value = pending.toolMode ?? 'CHAT'
-      webEnabled.value = !!pending.clarification?.webSearchEnabled && webAvailable.value
       if (pending.groupId) selectedGroupId.value = pending.groupId
     }
   } catch (err) {
@@ -191,7 +184,6 @@ async function loadSessionHistory(sessionId: number) {
 
 // ── Session actions ──
 async function handleNewSession() {
-  webEnabled.value = false
   try {
     const detail = await createAssistantSession()
     const item: AssistantSessionListItem = {
@@ -211,7 +203,6 @@ async function handleNewSession() {
 async function handleSelectSession(id: number) {
   if (activeSessionId.value === id) return
   messages.value = []
-  webEnabled.value = false
   activeSessionId.value = id
   await loadSessionHistory(id)
 }
@@ -317,7 +308,6 @@ async function handleAsk(text: string, failed?: UiAssistantMessage) {
   }
   messages.value.push(assistantMsg)
   await follow(sessionId, {sessionId, message:text, toolMode:mode.value, groupId:groupIdForPayload,
-    webSearchEnabled: mode.value === 'CHAT' && webAvailable.value && webEnabled.value,
     retryMessageId:failed?.messageId ?? undefined}, messages.value.at(-1)!)
 }
 
@@ -424,7 +414,6 @@ async function handleRetry() {
   if (streaming.value || waiting.value || loadingHistory.value || !failed?.failed ||
       failed.role !== 'ASSISTANT' || previous?.role !== 'USER' || !previous.toolMode) return
   mode.value = previous.toolMode
-  webEnabled.value = !!failed.webSearchEnabled && webAvailable.value
   if (previous.toolMode === 'KB_SEARCH') selectedGroupId.value = previous.groupId
   await handleAsk(previous.content, failed)
 }
@@ -463,22 +452,12 @@ function openCitation(c: AssistantCitationItem, groupId: number | null) {
 }
 
 // ── Init ──
-async function refreshWebCapability() {
-  const available = await fetchWebCapability().catch(() => false)
-  if (disposed) return
-  webAvailable.value = available
-  if (!available) webEnabled.value = false
-}
-
 onMounted(async () => {
-  window.addEventListener('focus', refreshWebCapability)
-  await Promise.all([loadSessions(), loadGroupsIfNeeded(), refreshWebCapability()])
+  await Promise.all([loadSessions(), loadGroupsIfNeeded()])
   if (disposed) return
   // 其他窗口启动任务时，当前窗口也能发现并订阅。
-  let ticks = 0
   poll = window.setInterval(async () => {
     if (document.hidden || disposed) return
-    if (++ticks % 3 === 0) void refreshWebCapability()
     await loadSessions(true)
     if (!disposed && !loadingHistory.value && !streaming.value && activeSession.value?.generating) refreshCurrent()
   }, 5000)
@@ -538,8 +517,6 @@ onMounted(async () => {
       v-show="!waiting || streaming"
       ref="composerRef"
       v-model:mode="mode"
-      v-model:web-enabled="webEnabled"
-      :web-available="webAvailable"
       v-model:selected-group-id="selectedGroupId"
       :disabled="waiting || loadingHistory"
       :loading-history="loadingHistory"

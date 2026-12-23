@@ -2,7 +2,10 @@ package com.doctrace.rag.assistant.service;
 
 import com.doctrace.rag.assistant.model.vo.message.AssistantMessageVO;
 import com.doctrace.rag.assistant.mapper.AssistantMessageMapper;
+import com.doctrace.rag.assistant.model.dto.chat.AssistantChatRequest;
 import com.doctrace.rag.assistant.model.dto.chat.AssistantResumeRequest;
+import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
+import com.doctrace.rag.engine.web.WebSearchProvider;
 import com.doctrace.rag.assistant.model.entity.AssistantMessageEntity;
 import com.doctrace.rag.assistant.model.vo.chat.AssistantClarification;
 import com.doctrace.rag.auth.CurrentUserService;
@@ -29,11 +32,14 @@ class AssistantResumeTest {
     private final GroupMembershipService groups = mock(GroupMembershipService.class);
     private final CurrentUserService user = mock(CurrentUserService.class);
     private final ObjectMapper json = new ObjectMapper();
+    private final AiRuntime runtime = mock(AiRuntime.class);
+    private final AiRuntime.Snapshot models = mock(AiRuntime.Snapshot.class);
     private final AssistantService service = new AssistantService(messages, conversation,
-            mock(com.doctrace.rag.assistant.mapper.AssistantSessionMapper.class), groups, user, json, mock(LlmUsageCollector.class), mock(AiRuntime.class));
+            mock(com.doctrace.rag.assistant.mapper.AssistantSessionMapper.class), groups, user, json, mock(LlmUsageCollector.class), runtime);
 
     @BeforeEach
     void setup() throws Exception {
+        when(runtime.current()).thenReturn(models);
         when(user.requireBusinessUser()).thenReturn(new CurrentUserService.CurrentUser(1L, "test", "测试"));
         when(messages.lockSession(7L, 1L)).thenReturn(7L);
         var row = new AssistantMessageEntity();
@@ -86,13 +92,7 @@ class AssistantResumeTest {
 
     @Test
     void onlyConsumeConfirmationAfterSuccessfulGeneration() {
-        var question = mock(AssistantMessageVO.class);
-        when(question.messageId()).thenReturn(21L);
-        when(conversation.saveUserMessage(eq(1L), any())).thenReturn(question);
-        when(messages.insert(any(AssistantMessageEntity.class))).thenAnswer(inv -> {
-            inv.getArgument(0, AssistantMessageEntity.class).setId(22L);
-            return 1;
-        });
+        allowGeneration();
         var request = new AssistantResumeRequest(7L, run, AssistantResumeRequest.Action.ORIGINAL, null, null);
         var first = service.resume(request);
         when(messages.writeRun(anyString(), anyString(), anyString(), any(), any())).thenReturn(1);
@@ -106,14 +106,7 @@ class AssistantResumeTest {
         verify(messages).deleteCheckpointThread("user:1:session:7:run:" + run);
     }
 
-    @Test
-    void chatResumesWithStoredWebPermissionAndNoGroup() throws Exception {
-        var row = messages.selectPending(7L);
-        row.setToolMode("CHAT");
-        row.setGroupId(null);
-        var card = json.readValue(row.getStructuredPayload(), AssistantClarification.class);
-        row.setStructuredPayload(json.writeValueAsString(new AssistantClarification(run, card.callId(),
-                card.originalQuestion(), card.prompt(), card.status(), null, true)));
+    private void allowGeneration() {
         var question = mock(AssistantMessageVO.class);
         when(question.messageId()).thenReturn(21L);
         when(conversation.saveUserMessage(eq(1L), any())).thenReturn(question);
@@ -121,17 +114,54 @@ class AssistantResumeTest {
             inv.getArgument(0, AssistantMessageEntity.class).setId(22L);
             return 1;
         });
-        var ctx = service.resume(new AssistantResumeRequest(7L, run,
-                AssistantResumeRequest.Action.EDIT, null, "确认"));
-        assertThat(ctx.request().webSearchEnabled()).isTrue();
-        assertThat(ctx.request().toolMode().name()).isEqualTo("CHAT");
+    }
+
+    @Test
+    void chatFollowsServerCapabilityRegardlessOfLegacyFlag() {
+        allowGeneration();
+        when(messages.selectPending(7L)).thenReturn(null);
+        when(models.web()).thenReturn(mock(WebSearchProvider.class));
+        var chat = new AssistantChatRequest(7L, "查资料", AssistantToolMode.CHAT, null);
+        assertThat(service.prepare(chat).request().webSearchEnabled()).isTrue();
+
+        var legacy = new AssistantChatRequest(7L, "查资料", AssistantToolMode.CHAT, null, null, true);
+        when(models.web()).thenReturn(null);
+        assertThat(service.prepare(legacy).request().webSearchEnabled()).isFalse();
+        verifyNoInteractions(groups);
+    }
+
+    @Test
+    void knowledgeModeKeepsWebOffWhenServiceIsAvailable() {
+        allowGeneration();
+        when(messages.selectPending(7L)).thenReturn(null);
+        when(models.web()).thenReturn(mock(WebSearchProvider.class));
+        var kb = new AssistantChatRequest(7L, "查资料", AssistantToolMode.KB_SEARCH, 22L);
+        assertThat(service.prepare(kb).request().webSearchEnabled()).isFalse();
+        verify(groups).requireGroupReadable(22L);
+    }
+
+    @Test
+    void chatResumeUsesCurrentCapabilityInsteadOfCardFlag() throws Exception {
+        allowGeneration();
+        var row = messages.selectPending(7L);
+        row.setToolMode("CHAT");
+        row.setGroupId(null);
+        var resume = new AssistantResumeRequest(7L, run, AssistantResumeRequest.Action.EDIT, null, "确认");
+        when(models.web()).thenReturn(mock(WebSearchProvider.class));
+        assertThat(service.resume(resume).request().webSearchEnabled()).isTrue();
+
+        var card = json.readValue(row.getStructuredPayload(), AssistantClarification.class);
+        row.setStructuredPayload(json.writeValueAsString(new AssistantClarification(run, card.callId(),
+                card.originalQuestion(), card.prompt(), card.status(), null, true)));
+        when(models.web()).thenReturn(null);
+        assertThat(service.resume(resume).request().webSearchEnabled()).isFalse();
         verifyNoInteractions(groups);
     }
 
     @Test
     void rejectsWebFlagInKnowledgeModeBeforeSavingMessage() {
-        var request = new com.doctrace.rag.assistant.model.dto.chat.AssistantChatRequest(7L, "查资料",
-                com.doctrace.rag.assistant.model.enums.AssistantToolMode.KB_SEARCH, 22L, null, true);
+        var request = new AssistantChatRequest(7L, "查资料",
+                AssistantToolMode.KB_SEARCH, 22L, null, true);
         assertThatThrownBy(() -> service.prepare(request)).isInstanceOf(BusinessException.class)
                 .hasMessageContaining("知识库模式不支持联网搜索");
         verifyNoInteractions(conversation);
