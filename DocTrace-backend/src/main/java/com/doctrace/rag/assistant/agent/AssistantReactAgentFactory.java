@@ -12,12 +12,15 @@ import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.doctrace.rag.assistant.memory.AssistantShortTermMemoryHook;
 import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
+import com.doctrace.rag.assistant.model.vo.chat.AssistantClarification;
 import com.doctrace.rag.settings.AiRuntime;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
 import java.util.ArrayList;
+import java.util.List;
 import com.doctrace.rag.engine.web.WebTools;
 
 /**
@@ -31,6 +34,8 @@ public class AssistantReactAgentFactory {
     // 澄清后还要经历“askUser 返回反馈 → 模型决定检索 → 检索 → 模型回答”。
     // 递归上限过小会导致图在最终回答前被截断，返回空 AssistantMessage。
     private static final int AGENT_RECURSION_LIMIT = 60;
+    private static final String INVALID_ARGUMENTS_REPLY = "本轮工具参数有误，未能完成请求，请重试。";
+    private static final String ANSWER_ONLY = "__answer_only__";
 
     private final ChatModel chatModel;
     private final AssistantShortTermMemoryHook assistantShortTermMemoryHook;
@@ -58,7 +63,7 @@ public class AssistantReactAgentFactory {
      * @param groupId      知识库组 ID，仅 KB_SEARCH 模式生效，CHAT 模式可传 {@code null}
      * @param resultHolder 知识库检索结果持有器，用于跨步骤传递检索引用
      * @param saver 本次运行的图状态缓存
-     * @param answer 仅恢复请求提供的用户反馈
+     * @param confirmed 仅恢复请求提供的已确认澄清
      * @return 构建完成的 ReactAgent 实例
      */
     public ReactAgent createAgent(
@@ -67,7 +72,7 @@ public class AssistantReactAgentFactory {
             Long groupId,
             AssistantKnowledgeBaseToolResultHolder resultHolder,
             MemorySaver saver,
-            String answer, WebTools web
+            AssistantClarification confirmed, WebTools web
     ) {
         com.alibaba.cloud.ai.graph.agent.Builder builder = ReactAgent.builder()
                 .name("assistant_chat_agent")
@@ -79,7 +84,7 @@ public class AssistantReactAgentFactory {
                         .build());
         var review = HumanInTheLoopHook.builder().approvalOn(AskUserTool.NAME, "请补充信息").build();
         var tools = new ArrayList<Object>();
-        tools.add(new AskUserTool(answer));
+        tools.add(new AskUserTool(confirmed == null ? null : confirmed.answer()));
         boolean kb = toolMode == AssistantToolMode.KB_SEARCH;
         if (kb) {
             tools.add(assistantKnowledgeBaseTool);
@@ -89,9 +94,13 @@ public class AssistantReactAgentFactory {
         } else if (web != null) {
             tools.add(web);
         }
-        builder.hooks(assistantShortTermMemoryHook, review)
-                .methodTools(tools.toArray())
-                .interceptors(new ModelInterceptor() {
+        var callbacks = ToolCallbacks.from(tools.toArray());
+        var arguments = new AssistantToolArguments(callbacks, confirmed == null ? null : confirmed.callId());
+        builder.hooks(assistantShortTermMemoryHook, arguments.new BeforeClarification(), review)
+                .tools(callbacks)
+                .interceptors(arguments, new ModelInterceptor() {
+                    private boolean finalAnswerRequested;
+
                     @Override
                     public String getName() { return "limit_round_tools"; }
 
@@ -99,9 +108,17 @@ public class AssistantReactAgentFactory {
                     public ModelResponse interceptModel(ModelRequest request, ModelCallHandler next) {
                         String message = resultHolder.terminalMessage();
                         if (message != null) return ModelResponse.of(new AssistantMessage(message));
+                        if (AssistantToolArguments.correctionExhausted(request.getMessages())) {
+                            boolean hasEvidence = resultHolder.hasEvidence() || (web != null && web.hasSources());
+                            if (!hasEvidence || finalAnswerRequested) {
+                                return ModelResponse.of(new AssistantMessage(INVALID_ARGUMENTS_REPLY));
+                            }
+                            finalAnswerRequested = true;
+                            return next.call(ModelRequest.builder(request).tools(List.of(ANSWER_ONLY)).build());
+                        }
                         // 成功后只让模型整理知识库证据。网页检索开始后不再接受澄清，避免正文进入快照。
                         var allowed = new ArrayList<String>();
-                        if (answer == null && !resultHolder.started() && (web == null || !web.started()))
+                        if (confirmed == null && !resultHolder.started() && (web == null || !web.started()))
                             allowed.add(AskUserTool.NAME);
                         if (kb && !resultHolder.started()) allowed.add(AssistantKnowledgeBaseTool.TOOL_NAME);
                         if (!kb && web != null) {
@@ -109,7 +126,7 @@ public class AssistantReactAgentFactory {
                             if (web.canFetch()) allowed.add("webFetch");
                         }
                         // Alibaba 1.1.2 的空集合表示不过滤，用不匹配的名称筛掉全部回调。
-                        if (allowed.isEmpty()) allowed.add("__answer_only__");
+                        if (allowed.isEmpty()) allowed.add(ANSWER_ONLY);
                         return next.call(ModelRequest.builder(request).tools(allowed).build());
                     }
                 });

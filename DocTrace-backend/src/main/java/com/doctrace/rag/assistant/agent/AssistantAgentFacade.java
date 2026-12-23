@@ -85,9 +85,9 @@ public class AssistantAgentFacade {
         if (web != null) {
             config = RunnableConfig.builder(config).addMetadata("webEnabled", true).build();
         }
-        String instruction = assistantPromptContextBuilder.buildChatInstruction(session, mode, group, web != null);
+        String instruction = assistantPromptContextBuilder.buildChatInstruction(session, mode, web != null);
         ReactAgent agent = assistantReactAgentFactory.createAgent(instruction, mode, group, holder, saver,
-                confirmed == null ? null : confirmed.answer(), web);
+                confirmed, web);
         try {
             if (confirmed != null) {
                 config = restore(config, saver, confirmed);

@@ -24,14 +24,12 @@ public class AssistantPromptContextBuilder {
      *
      * @param sessionId 会话 ID
      * @param toolMode  当前工具模式
-     * @param groupId   知识库组 ID，可能为 {@code null}
      * @param webEnabled 本轮是否已启用联网工具
      * @return 构建完成的系统指令文本
      */
     public String buildChatInstruction(
             Long sessionId,
             AssistantToolMode toolMode,
-            Long groupId,
             boolean webEnabled
     ) {
         // 这里生成的是最外层 system prompt。
@@ -103,8 +101,8 @@ public class AssistantPromptContextBuilder {
 
                     ## 知识库检索模式
                     只检索当前群组的文档，不支持联网搜索。用户同时要求查网页时，说明该限制并回答文档能支持的部分。
-                    1. 当前轮次最多调用一次 knowledgeBaseSearch 工具检索证据。
-                    2. 调用工具并收到返回结果后，必须立即基于该次工具返回的 evidences 生成最终回答，不得再次调用工具。
+                    1. 当前轮次最多执行一次 knowledgeBaseSearch 检索。
+                    2. 收到实际检索结果后，立即基于该次工具返回的 evidences 生成最终回答。
                     3. 最终回答必须基于工具返回的 evidences，不得编造未出现在证据中的事实。
                     4. 如果工具返回 found=false，应根据 reasonMessage 说明未检索到足够证据，不要自由发挥。
                     5. 如果工具返回 reasonCode=DUPLICATE_TOOL_CALL，说明你已经重复调用工具，必须停止调用并基于上一条工具结果回答。
@@ -133,12 +131,10 @@ public class AssistantPromptContextBuilder {
         if (toolMode == AssistantToolMode.CHAT && !webEnabled) {
             builder.append("当前无法联网。需要实时资料时说明无法核实，不要声称已经搜索或阅读网页。\n");
         }
+        builder.append("如果工具返回 code=INVALID_ARGS，本轮可以根据错误提示修正一次参数。工具不可用时，根据已有证据回答并说明限制。\n");
 
         // 同一模式的规则保持相同前缀，最后再写入本次会话的标识。
         builder.append(System.lineSeparator()).append("当前会话ID：").append(sessionId);
-        if (groupId != null) {
-            builder.append(System.lineSeparator()).append("当前知识库组ID：").append(groupId);
-        }
         return builder.toString().trim();
     }
 }

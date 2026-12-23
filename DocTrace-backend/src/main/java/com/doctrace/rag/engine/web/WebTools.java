@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 
 /** 每轮独立创建。工具入口串行预占额度，批量检索由虚拟线程并行执行，统一在调用线程合并。 */
 public final class WebTools {
+    public static final int MAX_QUERY_LENGTH = 300;
     private static final Pattern LINK = Pattern.compile("https?://[^\\s<>\"'，。！？、；（）【】]+", Pattern.CASE_INSENSITIVE);
     private final WebSearchService service;
     private final WebSearchProvider provider;
@@ -44,8 +45,13 @@ public final class WebTools {
     public record FetchResult(WebCitation source, String content, boolean truncated, String notice) {}
 
     public synchronized boolean started() { return calls > 0; }
+    public synchronized boolean hasSources() { return !sources.isEmpty(); }
     public synchronized boolean canSearch() { return active() && queries.size() < settings.getMaxSearchRequests(); }
     public synchronized boolean canFetch() { return active() && fetched.size() < settings.getMaxFetchCalls(); }
+
+    public static boolean isValidQuery(String query) {
+        return !query.isBlank() && query.length() <= MAX_QUERY_LENGTH;
+    }
 
     private boolean active() {
         return !stopped && remaining > 0 && calls < settings.getMaxSearchRequests() + settings.getMaxFetchCalls();
@@ -61,7 +67,7 @@ public final class WebTools {
         if (!canSearch() || queries == null) return new SearchResult(List.of(), List.of("无法继续搜索，请根据已有资料回答"));
         calls++;
         var fresh = queries.stream().filter(Objects::nonNull).map(String::strip)
-                .filter(q -> !q.isBlank() && q.length() <= 300 && !this.queries.contains(q)).distinct()
+                .filter(q -> isValidQuery(q) && !this.queries.contains(q)).distinct()
                 .limit(Math.min(settings.getMaxQueries(), settings.getMaxSearchRequests() - this.queries.size())).toList();
         if (fresh.isEmpty()) {
             // 复用上下文里的已有结果，不再发请求。仍允许阅读其他来源。

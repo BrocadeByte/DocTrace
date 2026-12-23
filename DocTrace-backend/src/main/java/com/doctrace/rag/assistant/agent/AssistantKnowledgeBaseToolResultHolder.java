@@ -36,6 +36,10 @@ public class AssistantKnowledgeBaseToolResultHolder {
         return state.get() != State.NOT_STARTED;
     }
 
+    boolean hasEvidence() {
+        return status == RetrievalStatus.SUCCESS || status == RetrievalStatus.PARTIAL_SUCCESS;
+    }
+
     List<AskQuestionResponse.Citation> currentCitations() {
         return citations;
     }

@@ -132,18 +132,8 @@ public class AssistantKnowledgeBaseTool {
             throw new BusinessException("知识库检索缺少工具上下文");
         }
         Object value = toolContext.getContext().get(GROUP_ID_CONTEXT_KEY);
-        if (value instanceof Number number && number.longValue() > 0) {
-            return number.longValue();
-        }
-        if (value instanceof String stringValue && StringUtils.hasText(stringValue)) {
-            try {
-                long parsed = Long.parseLong(stringValue);
-                if (parsed > 0) {
-                    return parsed;
-                }
-            } catch (NumberFormatException ignored) {
-                // fall through
-            }
+        if (value instanceof Long groupId && groupId > 0) {
+            return groupId;
         }
         throw new BusinessException("知识库检索缺少 groupId");
     }

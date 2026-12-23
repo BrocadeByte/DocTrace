@@ -26,11 +26,13 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.mockito.ArgumentCaptor;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.FileSystemResource;
@@ -123,6 +125,23 @@ class AssistantInterruptTest {
     }
 
     @Test
+    void modelCannotOverrideGroupInToolArguments() {
+        var call = new AssistantMessage.ToolCall("search_1", "function", "knowledgeBaseSearch",
+                """
+                {"query":"公司调薪政策","groupId":999}
+                """);
+        script(response(call), response());
+        agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, null);
+        verify(retrieval).retrieveEvidence(7L, "公司调薪政策");
+        verifyNoMoreInteractions(retrieval);
+        var options = (ToolCallingChatOptions) prompts.getFirst().getOptions();
+        assertThat(options.getToolCallbacks()).extracting(tool -> tool.getToolDefinition())
+                .filteredOn(def -> def.name().equals(AssistantKnowledgeBaseTool.TOOL_NAME))
+                .singleElement().satisfies(def -> assertThat(def.inputSchema())
+                        .contains("query").doesNotContain("groupId", "toolContext"));
+    }
+
+    @Test
     void noKnowledgeSearchMeansNoCitations() {
         script(response());
         var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, delta -> {});
@@ -183,6 +202,81 @@ class AssistantInterruptTest {
     }
 
     @Test
+    void invalidBatchReturnsPairedErrorsAndAllowsOneCorrectionBeforeRetrieval() {
+        var missing = new AssistantMessage.ToolCall("missing", "function", "knowledgeBaseSearch", "{}");
+        var malformed = new AssistantMessage.ToolCall("malformed", "function", "knowledgeBaseSearch", "{");
+        script(response(missing, malformed), response(search()), response());
+
+        var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, text -> {});
+
+        assertThat(result.reply()).isEqualTo("已查询调薪政策");
+        assertThat(prompts).hasSize(3);
+        assertThat(prompts.get(1).getInstructions()).anySatisfy(message -> {
+            assertThat(message).isInstanceOf(AssistantMessage.class);
+            assertThat(((AssistantMessage) message).getToolCalls()).containsExactly(missing,
+                    new AssistantMessage.ToolCall("malformed", "function", "knowledgeBaseSearch", "{}"));
+        }).anySatisfy(message -> {
+            assertThat(message).isInstanceOf(ToolResponseMessage.class);
+            assertThat(((ToolResponseMessage) message).getResponses())
+                    .satisfiesExactly(
+                            error -> assertArgumentError(error, "missing", "knowledgeBaseSearch", "query"),
+                            error -> assertArgumentError(error, "malformed", "knowledgeBaseSearch", "JSON"));
+        });
+        verify(retrieval).retrieveEvidence(7L, "公司调薪政策");
+        verifyNoMoreInteractions(retrieval);
+    }
+
+    @Test
+    void secondInvalidBatchStopsAcrossToolNames() {
+        var blank = new AssistantMessage.ToolCall("blank", "function", "knowledgeBaseSearch", "{\"query\":\" \"}");
+        var invalidAsk = new AssistantMessage.ToolCall("invalid_ask", "function", AskUserTool.NAME, "{}");
+        script(response(blank), response(invalidAsk, search()));
+        var store = mock(AssistantCheckpointStore.class);
+
+        var result = agent(store).execute(1L, input, null, text -> {});
+
+        assertThat(result.reply()).contains("工具参数有误");
+        assertThat(result.clarification()).isNull();
+        assertThat(prompts).hasSize(2);
+        verifyNoInteractions(retrieval, store);
+    }
+
+    @Test
+    void invalidClarificationCanBeCorrectedAndUsesTheSameBudgetAfterResume() {
+        var badAsk = new AssistantMessage.ToolCall("bad_ask", "function", AskUserTool.NAME,
+                "{\"question\":\" \"}");
+        var badSearch = new AssistantMessage.ToolCall("bad_search", "function", "knowledgeBaseSearch",
+                "{\"query\":[]}");
+        script(response(badAsk), response(ask()), response(badSearch));
+        var store = mock(AssistantCheckpointStore.class);
+        var facade = agent(store);
+
+        var card = facade.execute(1L, input, null, text -> {}).clarification();
+        assertThat(card.prompt().options()).containsExactly("调休", "调薪");
+        assertThat(prompts.get(1).getInstructions()).anySatisfy(message -> {
+            assertThat(message).isInstanceOf(ToolResponseMessage.class);
+            assertThat(((ToolResponseMessage) message).getResponses()).singleElement().satisfies(error ->
+                    assertArgumentError(error, "bad_ask", AskUserTool.NAME, "question"));
+        });
+        var saved = ArgumentCaptor.forClass(Checkpoint.class);
+        verify(store).save(any(), saved.capture());
+        when(store.load(any())).thenReturn(saved.getValue());
+        var resume = new AssistantChatRequest(101L, "调薪", AssistantToolMode.KB_SEARCH, 7L);
+
+        var result = facade.execute(1L, resume, card.resolve("调薪"), text -> {});
+
+        assertThat(result.reply()).contains("工具参数有误");
+        assertThat(prompts).hasSize(3);
+        verifyNoInteractions(retrieval);
+    }
+
+    private void assertArgumentError(ToolResponseMessage.ToolResponse response, String id, String tool, String field) {
+        assertThat(response.id()).isEqualTo(id);
+        assertThat(response.name()).isEqualTo(tool);
+        assertThat(response.responseData()).contains("INVALID_ARGS", field);
+    }
+
+    @Test
     void pausesBeforeRetrieval() {
         script(response(ask()));
         var result = agent(mock(AssistantCheckpointStore.class)).execute(1L, input, null, null);
@@ -225,6 +319,9 @@ class AssistantInterruptTest {
         var text = new AssistantChatRequest(101L, "你好", AssistantToolMode.CHAT, null);
         assertThat(agent(store).execute(1L, text, null, null).clarification()).isNull();
         verifyNoInteractions(store, retrieval);
+        var options = (ToolCallingChatOptions) prompts.getFirst().getOptions();
+        assertThat(options.getToolCallbacks()).extracting(tool -> tool.getToolDefinition().name())
+                .containsExactly(AskUserTool.NAME);
     }
 
     @Test
@@ -264,6 +361,39 @@ class AssistantInterruptTest {
     }
 
     @Test
+    void webArgumentFailuresCloseToolsButKeepAvailableEvidence() {
+        var runtime = mock(AiRuntime.class);
+        var models = mock(AiRuntime.Snapshot.class);
+        var provider = mock(WebSearchProvider.class);
+        when(runtime.current()).thenReturn(models);
+        when(models.web()).thenReturn(provider);
+        when(provider.search(eq("调薪政策"), anyInt())).thenReturn(List.of(
+                new WebSearchProvider.Page("政策", "https://example.org/news", "公告", "")));
+        var web = new WebSearchService(new WebSearchProperties(), runtime);
+        var request = new AssistantChatRequest(101L, "查公开的调薪政策", AssistantToolMode.CHAT, null, null, true);
+        var search = new AssistantMessage.ToolCall("search", "function", "webSearch", "{\"queries\":[\"调薪政策\"]}");
+        var badFetch = new AssistantMessage.ToolCall("bad_fetch", "function", "webFetch", "{\"url\":\"https:\"}");
+        var badSearch = new AssistantMessage.ToolCall("bad_search", "function", "webSearch", "{\"queries\":\"调薪政策\"}");
+        var answer = new ChatResponse(List.of(new Generation(new AssistantMessage("公开资料 [W1]"))));
+        script(response(search), response(badFetch), response(badSearch), answer);
+
+        var result = agent(mock(AssistantCheckpointStore.class), web).execute(1L, request, null, text -> {});
+
+        assertThat(result.reply()).isEqualTo("公开资料 [W1]");
+        assertThat(result.webCitations()).hasSize(1);
+        assertThat(prompts).hasSize(4);
+        assertThat(prompts.get(3).getOptions()).isInstanceOfSatisfying(ToolCallingChatOptions.class,
+                options -> assertThat(options.getToolCallbacks()).isEmpty());
+        assertThat(prompts.get(3).getInstructions()).anySatisfy(message -> {
+            assertThat(message).isInstanceOf(ToolResponseMessage.class);
+            assertThat(((ToolResponseMessage) message).getResponses()).singleElement().satisfies(error ->
+                    assertArgumentError(error, "bad_search", "webSearch", "queries"));
+        });
+        verify(provider).search(eq("调薪政策"), anyInt());
+        verify(provider, never()).fetch(any());
+    }
+
+    @Test
     void feedbackReachesNextModelStepAndFollowUpSearch() {
         var store = mock(AssistantCheckpointStore.class);
         script(response(ask()), response(search()), response());
@@ -276,7 +406,7 @@ class AssistantInterruptTest {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "ARGUS_TEST_PG_URL", matches = ".+")
-    void restoresOnAnotherInstanceFromPostgres() throws Exception {
+    void restoresArgumentCorrectionBudgetOnAnotherInstanceFromPostgres() throws Exception {
         var db = new DataSourceProperties();
         db.setUrl(System.getenv("ARGUS_TEST_PG_URL"));
         db.setUsername(System.getenv("ARGUS_TEST_PG_USER"));
@@ -287,12 +417,18 @@ class AssistantInterruptTest {
         factory.setDataSource(dataSource);
         factory.setMapperLocations(new ClassPathResource("mappers/assistant/AssistantMessageMapper.xml"));
         try (var session = factory.getObject().openSession(true)) {
-            script(response(ask()), response(search()), response());
+            var badAsk = new AssistantMessage.ToolCall("bad_ask", "function", AskUserTool.NAME, "{");
+            var badSearch = new AssistantMessage.ToolCall("bad_search", "function", "knowledgeBaseSearch", "{}");
+            script(response(badAsk), response(ask()), response(badSearch));
             var card = agent(new AssistantCheckpointStore(db)).execute(1L, input, null, delta -> {}).clarification();
             String thread = AssistantCheckpointStore.thread(1L, input.sessionId(), card.runId());
             try {
                 assertThat(card.prompt().question()).isEqualTo("你想查哪项政策？");
-                resumeAndVerify(new AssistantCheckpointStore(db), card.resolve("调薪"));
+                var resume = new AssistantChatRequest(101L, "调薪", AssistantToolMode.KB_SEARCH, 7L);
+                var result = agent(new AssistantCheckpointStore(db)).execute(1L, resume, card.resolve("调薪"), delta -> {});
+                assertThat(result.reply()).contains("工具参数有误");
+                assertThat(prompts).hasSize(3);
+                verifyNoInteractions(retrieval);
             } finally {
                 assertThat(session.getMapper(AssistantMessageMapper.class).deleteCheckpointThread(thread)).isEqualTo(1);
             }

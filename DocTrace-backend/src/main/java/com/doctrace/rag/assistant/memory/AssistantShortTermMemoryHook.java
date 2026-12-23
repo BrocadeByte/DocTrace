@@ -6,6 +6,7 @@ import com.alibaba.cloud.ai.graph.agent.hook.HookPositions;
 import com.alibaba.cloud.ai.graph.agent.hook.messages.AgentCommand;
 import com.alibaba.cloud.ai.graph.agent.hook.messages.MessagesModelHook;
 import com.alibaba.cloud.ai.graph.agent.hook.messages.UpdatePolicy;
+import com.doctrace.rag.assistant.agent.AssistantToolArguments;
 import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
 import com.doctrace.rag.assistant.model.vo.message.AssistantMessageVO;
 import com.doctrace.rag.assistant.service.AssistantConversationService;
@@ -51,6 +52,8 @@ public class AssistantShortTermMemoryHook extends MessagesModelHook {
         if (previousMessages == null || previousMessages.isEmpty() || config == null) {
             return new AgentCommand(previousMessages, UpdatePolicy.REPLACE);
         }
+        var correction = AssistantToolArguments.correctionHistory(previousMessages);
+        if (correction.isPresent()) return new AgentCommand(correction.get(), UpdatePolicy.REPLACE);
         Long userId = metadataAsLong(config, "userId").orElse(null);
         Long sessionId = metadataAsLong(config, "sessionId").orElse(null);
         AssistantToolMode toolMode = metadataAsToolMode(config, "toolMode").orElse(null);

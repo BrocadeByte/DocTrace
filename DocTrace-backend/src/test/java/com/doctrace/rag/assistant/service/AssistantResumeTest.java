@@ -131,6 +131,16 @@ class AssistantResumeTest {
     }
 
     @Test
+    void unreadableGroupStopsBeforeSavingOrStartingGeneration() {
+        when(messages.selectPending(7L)).thenReturn(null);
+        var denied = new BusinessException("无权读取该小组");
+        when(groups.requireGroupReadable(22L)).thenThrow(denied);
+        var kb = new AssistantChatRequest(7L, "查资料", AssistantToolMode.KB_SEARCH, 22L);
+        assertThatThrownBy(() -> service.prepare(kb)).isSameAs(denied);
+        verifyNoInteractions(conversation, runtime);
+    }
+
+    @Test
     void knowledgeModeKeepsWebOffWhenServiceIsAvailable() {
         allowGeneration();
         when(messages.selectPending(7L)).thenReturn(null);

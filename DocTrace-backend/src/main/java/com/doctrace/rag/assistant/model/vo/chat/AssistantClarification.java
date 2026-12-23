@@ -19,13 +19,24 @@ public record AssistantClarification(
 
     public record Question(String question, String description, List<String> options, boolean allowMultiple) {
         public Question {
-            if (question == null || question.isBlank() || question.length() > 500
-                    || (description != null && description.length() > 500)
-                    || (options != null && (options.size() > 6 || options.stream()
-                    .anyMatch(o -> o == null || o.isBlank() || o.length() > 500)))) {
+            if (argumentError(question, description, options) != null) {
                 throw new BusinessException("澄清问题格式异常，请重新提问");
             }
             options = options == null ? List.of() : options.stream().map(String::strip).distinct().toList();
+        }
+
+        public static String argumentError(String question, String description, List<String> options) {
+            if (question == null || question.isBlank() || question.length() > 500) {
+                return "question 必须是非空字符串且不超过 500 字。";
+            }
+            if (description != null && description.length() > 500) {
+                return "description 不能超过 500 字。";
+            }
+            if (options != null && (options.size() > 6 || options.stream()
+                    .anyMatch(option -> option == null || option.isBlank() || option.length() > 500))) {
+                return "options 最多包含 6 个选项，每项须为不超过 500 字的非空字符串。";
+            }
+            return null;
         }
     }
 

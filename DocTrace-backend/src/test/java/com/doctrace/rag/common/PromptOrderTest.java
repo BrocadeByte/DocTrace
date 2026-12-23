@@ -18,19 +18,18 @@ class PromptOrderTest {
 
     @Test
     void knowledgeRulesAreSharedAcrossSessionsAndGroups() {
-        String first = builder.buildChatInstruction(101L, AssistantToolMode.KB_SEARCH, 7L, false);
-        String second = builder.buildChatInstruction(202L, AssistantToolMode.KB_SEARCH, 8L, false);
+        String first = builder.buildChatInstruction(101L, AssistantToolMode.KB_SEARCH, false);
+        String second = builder.buildChatInstruction(202L, AssistantToolMode.KB_SEARCH, false);
         assertThat(first).containsSubsequence("当前模式：KB_SEARCH", "knowledgeBaseSearch",
-                "## 知识库检索模式", "当前会话ID：101", "当前知识库组ID：7")
-                .doesNotContain("## 联网工具");
-        assertThat(second).isEqualTo(first.replace("当前会话ID：101", "当前会话ID：202")
-                .replace("当前知识库组ID：7", "当前知识库组ID：8"));
+                "## 知识库检索模式", "当前会话ID：101")
+                .doesNotContain("当前知识库组ID", "## 联网工具");
+        assertThat(second).isEqualTo(first.replace("当前会话ID：101", "当前会话ID：202"));
     }
 
     @Test
     void chatRulesPrecedeSessionIdWithAndWithoutWeb() {
-        String chat = builder.buildChatInstruction(101L, AssistantToolMode.CHAT, null, false);
-        String web = builder.buildChatInstruction(101L, AssistantToolMode.CHAT, null, true);
+        String chat = builder.buildChatInstruction(101L, AssistantToolMode.CHAT, false);
+        String web = builder.buildChatInstruction(101L, AssistantToolMode.CHAT, true);
         assertThat(chat).containsSubsequence("当前模式：CHAT", "askUser", "当前会话ID：101")
                 .doesNotContain("当前知识库组ID", "## 联网工具");
         assertThat(web).containsSubsequence("当前模式：CHAT", "askUser", "## 联网工具",
