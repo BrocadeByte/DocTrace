@@ -65,7 +65,7 @@ const features = [
   {
     icon: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V12L15 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
     title: '安全保障',
-    desc: '三级权限体系，JWT + BCrypt 认证，全链路数据加密。',
+    desc: '使用 JWT 验证登录身份，使用 BCrypt 对密码进行哈希处理。',
   },
 ]
 
@@ -149,23 +149,20 @@ const cases = [
           </button>
         </div>
 
-        <!-- Metrics -->
-        <div class="hero-metrics">
-          <div class="metric">
-            <span class="metric-value">98<span class="metric-unit">%</span></span>
-            <span class="metric-label">检索准确率</span>
+        <dl class="hero-highlights">
+          <div>
+            <dt>混合检索</dt>
+            <dd>关键词 + 语义向量</dd>
           </div>
-          <div class="metric-divider"></div>
-          <div class="metric">
-            <span class="metric-value">&lt;200<span class="metric-unit">ms</span></span>
-            <span class="metric-label">平均响应</span>
+          <div>
+            <dt>智能体</dt>
+            <dd>多轮对话与工具调用</dd>
           </div>
-          <div class="metric-divider"></div>
-          <div class="metric">
-            <span class="metric-value">20<span class="metric-unit">+</span></span>
-            <span class="metric-label">文件格式支持</span>
+          <div>
+            <dt>图文解析</dt>
+            <dd>文本、表格与图片</dd>
           </div>
-        </div>
+        </dl>
       </div>
     </section>
 
@@ -534,46 +531,31 @@ const caseIcons: Record<string, string> = {
   background: rgba(74, 144, 217, 0.04);
 }
 
-/* Hero metrics */
-.hero-metrics {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 40px;
-  margin-top: 80px;
+/* Hero highlights */
+.hero-highlights {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  max-width: 560px;
+  margin: 80px auto 0;
   animation: fade-in-up 0.5s ease 0.4s both;
 }
 
-.metric {
-  text-align: center;
+.hero-highlights > div + div {
+  border-left: 1px solid var(--border-default);
 }
 
-.metric-value {
-  display: block;
-  font-family: 'Poppins', sans-serif;
-  font-size: 32px;
-  font-weight: 800;
+.hero-highlights dt {
+  font-size: 24px;
+  font-weight: 700;
   color: var(--text-primary);
-  line-height: 1;
-  margin-bottom: 6px;
+  line-height: 1.25;
 }
 
-.metric-unit {
-  font-size: 18px;
+.hero-highlights dd {
+  margin: 8px 0 0;
+  font-size: 13px;
   color: var(--brand-accent-dark);
-}
-
-.metric-label {
-  font-size: 12.5px;
-  color: var(--text-muted);
   font-weight: 500;
-  letter-spacing: 0.02em;
-}
-
-.metric-divider {
-  width: 1px;
-  height: 36px;
-  background: var(--border-default);
 }
 
 /* ════════════ Section Headers ════════════ */
@@ -971,8 +953,9 @@ const caseIcons: Record<string, string> = {
   .hero { padding: 140px 0 60px; }
   .hero-title { font-size: 36px; }
   .hero-actions { flex-direction: column; align-items: center; }
-  .hero-metrics { gap: 24px; }
-  .metric-value { font-size: 26px; }
+  .hero-highlights { margin-top: 48px; }
+  .hero-highlights dt { font-size: clamp(18px, 5vw, 22px); }
+  .hero-highlights dd { font-size: clamp(11px, 3vw, 13px); }
   .features-grid { grid-template-columns: 1fr; }
   .cases-grid { grid-template-columns: 1fr 1fr; }
   .cta-card { padding: 48px 24px; }

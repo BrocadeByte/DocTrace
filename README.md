@@ -37,6 +37,7 @@
   <a href="#features">功能模块</a> ·
   <a href="#stack">技术栈</a> ·
   <a href="#start">一键部署</a> ·
+  <a href="#upgrade">升级与回滚</a> ·
   <a href="#api">API 概览</a> ·
   <a href="#structure">项目结构</a>
 </p>
@@ -247,7 +248,7 @@ flowchart TB
 - **环境**：提前安装并启动 [Docker Engine](https://docs.docker.com/engine/install/)，安装 [Docker Compose v2 插件](https://docs.docker.com/compose/install/linux/)，准备 Bash、curl、OpenSSL、tar、flock 等[基础工具](docs/linux-install.md#运行前)。
 - **模型**：准备对话模型和支持 **512 维** 的向量模型，按提示填写服务地址、模型名和 API Key。
 
-在 Bash 终端运行[安装脚本](install.sh)，自动构建前后端并启动数据库、检索和存储服务。无需单独安装 Java、Node.js 或 PostgreSQL。
+**已有部署请直接看[升级与回滚](#upgrade)。** 全新安装时，在 Bash 终端运行[安装脚本](install.sh)。Caddy 托管前端页面、代理 API 并管理 HTTPS 证书。前后端、数据库、检索和存储服务均在容器中运行。
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/install.sh)
@@ -262,7 +263,40 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/
 | 云服务器公网访问 | `3` 公网 HTTPS，自动签发和续期 | `https://你的域名` 或 `https://公网IPv4` |
 | 先在内网测试 HTTPS | `4` 内网 HTTPS，导入本地 CA | `https://内网IPv4` 或 `https://localhost` |
 
-看到「DocTrace 已就绪」后，打开网页注册账号。如果改过端口，请使用实际端口。选项 `2` 会监听所有 IPv4 网卡，仅在可信网络中使用。
+首次安装时，第 7 步设置管理员账号。若按回车生成密码，请立即保存，终端只显示一次。看到「DocTrace 已就绪」后，可从首页登录管理后台。使用知识库请另行注册普通账号。
+
+如果改过端口，请使用实际端口。选项 `2` 会监听所有 IPv4 网卡，仅在可信网络中使用。
+
+<a id="upgrade"></a>
+
+### 已有服务器 · 升级与回滚
+
+**已使用 Caddy 的服务器直接执行更新，无需迁移入口或重新申请证书。** 更新时复用原域名、HTTPS 证书卷、模型配置和数据卷。请使用原安装用户，在维护窗口执行。推送 GitHub 后，服务器仍需手动更新。
+
+**第一次升级旧版**　如果原来的 `bash install.sh --help` 没有 `update`，从 GitHub 下载新版脚本，保留旧脚本供回滚使用。下面以 root 默认目录为例，普通用户请改成 `$HOME/.local/share/doctrace`，自定义安装请填原路径。
+
+```bash
+cd /opt/doctrace || exit 1
+bash install.sh status
+curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/install.sh -o update-doctrace.sh
+less update-doctrace.sh
+bash update-doctrace.sh backup && bash update-doctrace.sh update
+bash install.sh version
+```
+
+请逐条执行，确认下载和检查通过后再运行脚本。已有新版源码包时，也可在解压目录执行 `DOCTRACE_HOME=/opt/doctrace bash install.sh update`。若数据库中还没有管理员，更新后可选择立即创建或稍后补建。
+
+**后续更新**　进入原安装目录，执行 `bash install.sh update`。脚本先备份源码、配置和 PostgreSQL，再构建新镜像。切换前后端时会短暂停机，健康检查失败时会尝试恢复原应用。
+
+| 在安装目录执行 | 用途 |
+| --- | --- |
+| `bash install.sh version` | 查看当前部署的内容摘要 |
+| `bash install.sh status` | 查看容器运行状态 |
+| `bash install.sh backup` | 暂停业务并备份数据库、文档、索引卷和 HTTPS 证书等，完成后恢复服务 |
+| `bash install.sh rollback` | 切回上一版应用和脚本，保留当前数据库及上传文件 |
+| `bash install.sh init-admin` | 补建首个系统管理员，已有管理员时跳过 |
+
+更新前的自动备份不含文档原件。重要数据请先单独执行 `backup` 并将备份加密保存到其他主机。详见[升级与备份指南](docs/linux-install.md#已有服务器升级)。
 
 [安装要求与常用命令](docs/linux-install.md) · [本地开发指南](docs/local-development.md) · [环境变量说明](docs/configuration.md)
 
@@ -397,7 +431,9 @@ DocTrace/
 <details>
 <summary>管理员账号怎么创建？</summary>
 
-项目没有预设管理员密码。使用 `dev` 环境时，可通过 `ARGUS_RAG_DEV_ADMIN_PASSWORD` 显式初始化缺失的管理员。已有账号的密码和权限不会因此被覆盖。
+Linux 全新安装时，第 7 步设置系统管理员。用户名默认 `admin`，密码可自设或按回车随机生成，随机密码只显示一次。旧版升级后可在安装目录执行 `bash install.sh init-admin` 补建。已有管理员时不会重置密码。详见[首次登录](docs/linux-install.md#首次登录)。
+
+单独运行 `dev` 后端时，可用 `ARGUS_RAG_DEV_ADMIN_PASSWORD` 初始化首个管理员。已有账号的密码和权限不会因此被覆盖。
 
 </details>
 

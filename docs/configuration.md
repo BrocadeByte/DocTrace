@@ -71,6 +71,7 @@ $result.results.web | Select-Object title, url
 | DOCUMENT_VISION_MAX_IMAGES、DOCUMENT_VISION_TIMEOUT_SECONDS、DOCUMENT_VISION_MAX_CONCURRENCY | 图像上限、超时秒数和并发限制 |
 | YOUCOM_ENABLED、YOUCOM_URL、YOUCOM_API_KEY、YOUCOM_TOP_K | 联网搜索默认关闭，启用时设置密钥和受信任的服务地址 |
 | ARGUS_RAG_DEV_ADMIN_PASSWORD | 选填，仅在 dev 首次创建管理员时设置，也可配置同前缀的 USERNAME、EMAIL、DISPLAY_NAME 和 USER_CODE。不会覆盖已有用户 |
+| ARGUS_RAG_DEV_ADMIN_PASSWORD_FILE | Linux 安装器传入的一次性密码文件路径。设置后优先读取文件，文件不存在时跳过创建。安装器确认管理员身份后删除文件 |
 | VITE_API_BASE_URL、VITE_DEV_PROXY_TARGET、VITE_DEV_PORT | 仅供前端的公开参数。生产构建时设置 API 路径，后两项用于 Vite 开发服务器。禁止把密钥放入 VITE_ 变量 |
 
 Linux 启动脚本可以按上表分组提示。凭据使用隐藏输入，避免输出到日志、命令行参数和前端进程。先验证必填项，再以 dev 环境启动后端。部署示例仅供开发联调，Elasticsearch 关闭了认证，请限制网络访问。

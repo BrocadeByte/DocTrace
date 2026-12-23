@@ -60,6 +60,7 @@ argus:
     dev-admin:
       # 留空时跳过初始化，不会重置已有账号。
       password: ${ARGUS_RAG_DEV_ADMIN_PASSWORD:}
+      password-file: ${ARGUS_RAG_DEV_ADMIN_PASSWORD_FILE:}
       username: ${ARGUS_RAG_DEV_ADMIN_USERNAME:admin}
       email: ${ARGUS_RAG_DEV_ADMIN_EMAIL:admin@example.com}
       display-name: ${ARGUS_RAG_DEV_ADMIN_DISPLAY_NAME:开发环境管理员}

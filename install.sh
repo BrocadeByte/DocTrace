@@ -19,9 +19,18 @@ cfg="$dir/secrets.env"
 app="$dir/app"
 work=
 rollback_dir=
+switch_backup=
+paused_services=()
 https_host=
 https_mode=
 cleanup() {
+    if [[ -n $switch_backup ]]; then
+        recover_release || printf '自动恢复失败，请保留备份 %s 和暂存目录 %s\n' "$switch_backup" "$work" >&2
+        if [[ -n $switch_backup ]]; then return; fi
+    fi
+    if (( ${#paused_services[@]} )); then
+        compose start "${paused_services[@]}" || printf '请手动检查服务并执行 start\n' >&2
+    fi
     if [[ -n $rollback_dir ]]; then restore_entry; fi
     if [[ -n $work && $work == "$dir"/.stage.* && -d $work ]]; then
         rm -rf -- "$work"
@@ -121,6 +130,87 @@ open_terminal() {
     exec 3<>/dev/tty || die '需要交互终端，请从终端执行 bash install.sh'
 }
 
+show_admin_password() {
+    printf '管理员 %s 的随机密码（仅显示一次，请立即保存）：%s\n' "$1" "$2" >&3
+}
+
+configure_admin() {
+    local answer username password confirm bytes generated=false
+    info "${1:-7/7 系统管理员（首次安装）}"
+    while true; do
+        ask '管理员用户名' admin
+        if [[ ! $answer =~ ^[a-zA-Z0-9_-]{1,64}$ ]]; then
+            printf '请使用 1 到 64 位英文字母、数字、下划线或短横线。\n' >&2
+            continue
+        fi
+        username=$answer
+        if [[ $action != install ]]; then
+            local taken
+            taken=$(db_query <<< "SELECT EXISTS (SELECT 1 FROM users WHERE username = '$username' OR email = '$username@doctrace.invalid');")
+            if [[ $taken == t ]]; then printf '用户名或邮箱已占用，请换一个用户名。\n' >&2; continue; fi
+            [[ $taken == f ]] || die '无法检查账号是否已存在'
+        fi
+        break
+    done
+    while true; do
+        printf '管理员密码（至少 12 位，包含字母和数字，回车随机生成）：' >&2
+        IFS= read -rs password <&3 || die '输入已中断'
+        printf '\n' >&2
+        if [[ -z $password ]]; then
+            password=$(random_hex 24) || die '随机生成失败'
+            [[ $password =~ ^[0-9a-f]{48}$ ]] || die '随机值异常'
+            password="A1$password"
+            generated=true
+            break
+        fi
+        bytes=$(printf '%s' "$password" | wc -c)
+        if (( ${#password} < 12 || bytes > 72 )) || [[ $password != *[a-zA-Z]* || $password != *[0-9]* || $password == *[[:space:][:cntrl:]]* ]]; then
+            printf '密码需包含英文字母和数字，至少 12 位、最多 72 字节，不能含空白或控制符。\n' >&2
+            continue
+        fi
+        printf '确认管理员密码：' >&2
+        IFS= read -rs confirm <&3 || die '输入已中断'
+        printf '\n' >&2
+        [[ $password == "$confirm" ]] && break
+        printf '两次输入不一致，请重新设置。\n' >&2
+    done
+    save_value DT_ADMIN_USERNAME "$username"
+    # 外层安装目录为 700。仅挂载独立子目录，允许容器内 UID 10001 读取。
+    mkdir -p "$work/app/admin-init"
+    printf '%s' "$password" > "$work/app/admin-init/password"
+    chmod 755 "$work/app/admin-init"
+    chmod 644 "$work/app/admin-init/password"
+    if [[ $generated == true ]]; then
+        show_admin_password "$username" "$password"
+    fi
+}
+
+db_query() {
+    compose exec -T db sh -c 'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+}
+
+# 失败重试继续使用原文件。旧安装及成功后的重启不再初始化。
+finish_admin_setup() {
+    local file="$app/admin-init/password" username result
+    [[ -f $file ]] || return 0
+    username=$(sed -n "s/^DT_ADMIN_USERNAME='\([^']*\)'$/\1/p" "$cfg")
+    [[ $username =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || die '请检查 DT_ADMIN_USERNAME'
+    result=$(db_query <<SQL
+SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM users WHERE username = '$username' AND system_role = 'ADMIN') THEN 'READY'
+    WHEN EXISTS (SELECT 1 FROM users WHERE system_role = 'ADMIN') THEN 'EXISTING'
+    ELSE 'MISSING'
+END;
+SQL
+    ) || die '无法确认管理员状态，请检查数据库后重新 start'
+    case $result in
+        READY) printf '系统管理员 %s 已就绪。请从首页登录进入管理后台。\n' "$username" ;;
+        EXISTING) printf '已有其他系统管理员，跳过创建。请使用原管理员账号和密码登录。\n' ;;
+        *) die '未找到指定管理员，请检查用户名或邮箱冲突。未覆盖已有账号。' ;;
+    esac
+    rm -- "$file"
+}
+
 ipv4() {
     local octet part='(0|[1-9][0-9]{0,2})'
     [[ $1 =~ ^$part\.$part\.$part\.$part$ ]] || return 1
@@ -181,7 +271,7 @@ configure() {
     local answer choice_url port bind chat_key='' dash_key='' chat_url=https://api.openai.com
     local dash_url=https://dashscope.aliyuncs.com vision=true vision_url='' vision_model='' vision_key='' web=false web_key=''
     open_terminal
-    info '1/6 访问方式'
+    info '1/7 访问方式'
     printf '%s\n' \
         '  1. 仅本机访问（默认）' \
         '     适合本机测试或同机反向代理。装在虚拟机里时，宿主机浏览器无法直接访问。' \
@@ -212,7 +302,7 @@ configure() {
             printf '请输入 1024 到 65535 之间的端口。\n' >&2
         done
     fi
-    info '2/6 对话模型（所有 Key 均隐藏输入）'
+    info '2/7 对话模型（所有 Key 均隐藏输入）'
     choice '1 OpenAI 兼容接口（含 DeepSeek） / 2 阿里云 DashScope 原生接口' 1 12
     if [[ $answer == 1 ]]; then
         provider=openai
@@ -226,7 +316,7 @@ configure() {
         ask '对话模型名' qwen-plus; model=$answer
         ask 'DashScope API Key' '' yes; dash_key=$answer
     fi
-    info '3/6 向量模型（必须支持 512 维，不会自动复用对话密钥）'
+    info '3/7 向量模型（必须支持 512 维，不会自动复用对话密钥）'
     url '向量服务基础地址' https://dashscope.aliyuncs.com/compatible-mode
     embed_url=${answer%/v1}
     ask '向量接口路径' /v1/embeddings
@@ -234,7 +324,7 @@ configure() {
     embed_path=$answer
     ask '向量模型名' text-embedding-v3; embed_model=$answer
     ask '向量 API Key' '' yes; embed_key=$answer
-    info '4/6 PDF 与 Word 图像解析（启用后可能向模型发送图片）'
+    info '4/7 PDF 与 Word 图像解析（启用后可能向模型发送图片）'
     choice '1 关闭 / 2 复用支持图片的对话模型 / 3 独立 OpenAI 兼容视觉服务' 1 123
     case $answer in
         1) vision=false ;;
@@ -242,19 +332,20 @@ configure() {
            ask '视觉模型名'; vision_model=$answer
            ask '视觉 API Key' '' yes; vision_key=$answer ;;
     esac
-    info '5/6 可选联网搜索'
+    info '5/7 可选联网搜索'
     choice '启用 You.com 网页搜索与阅读？1 否 / 2 是' 1 12
     if [[ $answer == 2 ]]; then
         web=true
         ask 'You.com API Key' '' yes; web_key=$answer
     fi
-    info '6/6 本机服务凭据（全部可以直接回车，统一保存到 secrets.env）'
+    info '6/7 本机服务凭据（全部可以直接回车，统一保存到 secrets.env）'
     local db_user password access secret jwt
     credential '数据库用户名' db_user 8; db_user=$answer
     credential '数据库密码' password 24; password=$answer
     credential 'MinIO 用户名' storage_user 10; access=$answer
     credential 'MinIO 密码' password 24; secret=$answer
     credential 'JWT 签名密钥' jwt 32; jwt=$answer
+    configure_admin
     local endpoint="http://$bind:$port"
     if [[ -n $https_host ]]; then endpoint="https://$https_host"; fi
     printf '\n目录 %s，网页 %s，对话 %s，向量 %s，视觉 %s，联网 %s\n' "$dir" "$endpoint" "$model" "$embed_model" "$vision" "$web"
@@ -332,11 +423,13 @@ prepare_source() {
     chmod -R a+rX "$dest/DocTrace-frontend/public"
     cp "$src/install.sh" "$work/install.sh"
     chmod 700 "$work/install.sh"
+    # 基于实际交付文件标识版本，源码包、Git 检出目录和在线安装均可用。
+    release_id "$work" > "$dest/VERSION"
 }
 
 check_tools() {
     local tool
-    for tool in docker curl openssl tar flock stat sed awk; do
+    for tool in docker curl openssl tar gzip flock stat sed awk wc sha256sum cmp; do
         command -v "$tool" >/dev/null || die "缺少 $tool，请先安装"
     done
     docker info >/dev/null 2>&1 || die '请启动 Docker 并确认当前用户具有访问权限'
@@ -535,14 +628,294 @@ repair_storage() {
     info '已切换 MinIO 构建方式，原凭据及卷保持不变'
 }
 
+# 版本只依赖交付内容。忽略宿主机权限、时间戳和一次性管理员文件。
+release_id() {
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --mode=0644 \
+        --exclude=app/VERSION --exclude=app/admin-init -cf - -C "$1" app install.sh |
+        sha256sum | awk '{print $1}'
+}
+
+version_of() {
+    local id
+    if [[ -s $1/VERSION ]]; then
+        read -r id < "$1/VERSION"
+        [[ $id =~ ^[a-f0-9]{64}$ ]] || die '版本文件格式错误'
+        printf '%s\n' "${id:0:12}"
+    else
+        printf '旧版（未记录版本）\n'
+    fi
+}
+
+# Compose 项目名固定。防止用另一份安装目录操作正在运行的项目。
+require_live_install() {
+    local cid folder
+    cid=$(compose ps -q db)
+    [[ -n $cid ]] || die '数据库未运行，请先启动原安装'
+    folder=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid")
+    [[ $folder -ef $app ]] || die '运行中的项目属于其他目录，请核对 DOCTRACE_HOME'
+}
+
+interactive_terminal() { [[ -t 0 || -t 2 ]]; }
+
+setup_missing_admin() {
+    local exists answer
+    grep -q '^      ARGUS_RAG_DEV_ADMIN_PASSWORD_FILE:' "$app/compose.yaml" ||
+        die '当前后端不支持补建管理员，请先执行 update'
+    if [[ -f $app/admin-init/password ]]; then
+        info '重试上次未完成的管理员初始化'
+    else
+        exists=$(db_query <<< "SELECT EXISTS (SELECT 1 FROM users WHERE system_role = 'ADMIN');")
+        case $exists in
+            t) info '系统管理员已存在，保留原账号和密码'; return ;;
+            f) ;;
+            *) die '无法确认系统管理员状态' ;;
+        esac
+        if [[ $action == update ]] && ! interactive_terminal; then
+            info '当前无交互终端，请稍后执行 bash install.sh init-admin'
+            return
+        fi
+        open_terminal
+        if [[ $action == update ]]; then
+            choice '尚无系统管理员，是否创建？1 创建 / 2 暂时跳过' 1 12
+            if [[ $answer == 2 ]]; then exec 3>&-; info '可稍后执行 bash install.sh init-admin'; return; fi
+        fi
+        if [[ -z $work ]]; then work=$(mktemp -d "$dir/.stage.XXXXXXXX"); fi
+        sed '/^DT_ADMIN_USERNAME=/d' "$cfg" > "$work/secrets.env"
+        configure_admin '补建首个系统管理员'
+        exec 3>&-
+        mkdir -p "$app/admin-init"
+        chmod 755 "$app/admin-init"
+        chmod 600 "$work/secrets.env"
+        mv "$work/secrets.env" "$cfg"
+        mv "$work/app/admin-init/password" "$app/admin-init/password"
+    fi
+    compose up -d --no-build --no-deps --force-recreate --wait --wait-timeout 420 backend ||
+        die '后端未就绪，请检查日志并重试 init-admin'
+    finish_admin_setup
+    ready
+}
+
+# 更新前保留代码、配置、数据库及当前运行镜像。手动备份另存文件和索引卷。
+save_install() {
+    local dest=$1
+    cp -a "$app" "$cfg" "$dir/install.sh" "$dest/"
+    compose exec -T db sh -c 'exec pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$dest/database.dump"
+    [[ -s $dest/database.dump ]] || die '数据库备份为空'
+    compose exec -T db pg_restore --file=/dev/null < "$dest/database.dump" ||
+        die '数据库备份校验失败'
+}
+
+archive_volume() {
+    local service=$1 path=$2 file=$3 cid
+    cid=$(compose ps -aq "$service")
+    [[ -n $cid ]] || die "找不到 $service 容器"
+    # 使用本机已有的 PostgreSQL 镜像提供 tar，只读挂载已停写的容器卷。
+    docker run --rm --network none --volumes-from "$cid:ro" --entrypoint tar "$archive_image" \
+        -czf - -C "$path" . > "$file"
+    tar -tzf "$file" >/dev/null || die "卷备份校验失败：$service"
+}
+
+backup_install() {
+    local archive_image dest service
+    local -a services=(backend storage search)
+    if grep -Fxq '  web:' "$app/compose.yaml"; then services+=(web); fi
+    if grep -Fxq '  caddy:' "$app/compose.yaml" || [[ -n $https_host ]]; then services+=(caddy); fi
+    for service in "${services[@]}"; do
+        [[ -n $(compose ps -q "$service") ]] || die "请先启动 $service 再备份"
+    done
+    archive_image=$(docker inspect -f '{{.Image}}' "$(compose ps -q db)")
+    work=$(mktemp -d "$dir/.stage.XXXXXXXX")
+    mkdir "$work/backup"
+    info '备份期间网页和写入会暂停，数据库保持运行'
+    paused_services=("${services[@]}")
+    compose stop "${paused_services[@]}"
+    save_install "$work/backup"
+    archive_volume storage /data "$work/backup/objects.tar.gz"
+    archive_volume search /usr/share/elasticsearch/data "$work/backup/elastic.tar.gz"
+    if [[ -n $https_host ]]; then
+        archive_volume caddy /data "$work/backup/caddy-data.tar.gz"
+        archive_volume caddy /config "$work/backup/caddy-config.tar.gz"
+    fi
+    dest=$(mktemp -d "$dir/backup-$(date +%Y%m%d-%H%M%S)-XXXXXXXX")
+    mv "$work/backup/"* "$dest/"
+    info "备份已保存至 $dest，请加密后另存到其他主机"
+    compose start "${paused_services[@]}"
+    paused_services=()
+    ready
+}
+
+# 允许官方 Nginx、Caddy 和本次新增管理员配置之间的变化。未知修改不自动覆盖。
+normalize_compose() {
+    sed -e '/^#/d' -e 's/^  web:$/  caddy:/' \
+        -e '/^      ARGUS_RAG_DEV_ADMIN_/d' \
+        -e '/^  backend:$/,/^    depends_on:$/ { /^    volumes:$/d; /admin-init:\/run\/doctrace-admin:ro$/d; }' \
+        "$1/compose.yaml"
+}
+
+check_release() {
+    local target=$1 legacy="$app"
+    cmp -s "$app/sql/schema.sql" "$target/sql/schema.sql" ||
+        die '数据库结构文件有变化，请先核对对应版本的迁移说明，未执行任何 SQL 迁移'
+    if ! cmp -s "$app/compose.yaml" "$target/compose.yaml"; then
+        # 旧安装由 migrate-caddy 改过服务名，首行注释也可能不同。
+        normalize_compose "$app" > "$work/current.normalized"
+        normalize_compose "$target" > "$work/target.normalized"
+        cmp -s "$work/current.normalized" "$work/target.normalized" ||
+            die '检测到不兼容的 Compose 配置，请先核对自定义服务和卷'
+    fi
+    if [[ $action == rollback ]]; then legacy=$target; fi
+    if grep -Fxq '  web:' "$legacy/compose.yaml"; then
+        # 只自动迁移发行包中的原版 Nginx 和独立 HTTPS 代理 (1d56c00)。
+        sha256sum "$legacy/DocTrace-frontend/nginx.conf" | grep -q '^2a498e63a909d4d72d67fdebbf7aadf7dfbf96e576b6053c910b425e6c7c0203 ' ||
+            die '无法识别原版 Nginx 配置，请先检查自定义入口'
+        if [[ -f $legacy/compose.https.yaml || -n $https_host ]]; then
+            sha256sum "$legacy/compose.https.yaml" | grep -q '^914febab9e93171e2a794701841810fadc538d84cacb0246c066533ded0af064 ' &&
+                sha256sum "$legacy/Caddyfile" | grep -q '^72d9cff675cb1fce0895fdae0875e51fe0e297f5686d96363276b87d0ba44551 ' ||
+                die '旧版 HTTPS 入口有自定义修改，请先核对'
+        fi
+    elif ! cmp -s "$app/compose.https.yaml" "$target/compose.https.yaml"; then
+        die 'HTTPS 配置有变化，请先核对'
+    fi
+    if [[ -f $app/DocTrace-frontend/Caddyfile && -f $target/DocTrace-frontend/Caddyfile ]]; then
+        cmp -s "$app/DocTrace-frontend/Caddyfile" "$target/DocTrace-frontend/Caddyfile" ||
+            die 'Caddyfile 有变化，请先核对自定义入口'
+    fi
+    app="$target" compose config -q
+    db_query <<< 'SELECT username, system_role, password_hash FROM users LIMIT 0; SELECT 1 FROM qa_record_citations LIMIT 0;' >/dev/null
+}
+
+# 容器由原版 Compose 构建，保留实际运行的镜像，即使本地 latest 已被覆盖。
+pin_images() {
+    local dest=$1 service cid image
+    local -a services=(backend caddy)
+    if grep -Fxq '  web:' "$app/compose.yaml"; then services=(backend web); fi
+    for service in "${services[@]}"; do
+        cid=$(compose ps -q "$service")
+        [[ -n $cid ]] || die "服务 $service 没有运行，请先启动后再升级"
+        image=$(docker inspect -f '{{.Image}}' "$cid")
+        docker image tag "$image" "$project-$service:${dest##*/}"
+    done
+}
+
+activate_images() {
+    local tag=$1 service
+    local -a services=(backend caddy)
+    if grep -Fxq '  web:' "$app/compose.yaml"; then services=(backend web); fi
+    for service in "${services[@]}"; do
+        docker image tag "$project-$service:$tag" "$project-$service:latest" || return 1
+    done
+    if [[ ${services[1]} == web && -n $https_host ]]; then services+=(caddy); fi
+    compose up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 420 "${services[@]}"
+}
+
+stop_old_entry() {
+    local -a entry=(caddy)
+    if grep -Fxq '  web:' "$app/compose.yaml"; then
+        entry=(web)
+        if [[ -n $https_host ]]; then entry+=(caddy); fi
+    fi
+    compose stop "${entry[@]}"
+}
+
+recover_release() {
+    info "切换失败，正在恢复旧版。备份保留在 $switch_backup" >&2
+    if [[ -d $work/original ]]; then
+        if [[ -d $app ]]; then
+            stop_old_entry || true
+            mv "$app" "$work/failed" || return 1
+        fi
+        mv "$work/original" "$app" || return 1
+        cp -p "$switch_backup/install.sh" "$dir/install.sh" || return 1
+    fi
+    activate_images "${switch_backup##*/}" || return 1
+    (ready) || return 1
+    switch_backup=
+    info '已恢复切换前的应用和入口'
+}
+
+switch_release() {
+    local backup tag previous
+    work=$(mktemp -d "$dir/.stage.XXXXXXXX")
+    info "当前版本 $(version_of "$app")"
+    if [[ -s $app/VERSION && $(release_id "$dir") != "$(<"$app/VERSION")" ]]; then
+        die '安装目录中的应用或脚本已被修改，请先核对本机改动'
+    fi
+    if [[ $action == rollback ]]; then
+        [[ -s $dir/previous-release ]] || die '没有可回滚的版本'
+        read -r tag < "$dir/previous-release"
+        [[ $tag =~ ^release-[a-zA-Z0-9-]+$ ]] || die '上一个版本的记录无效'
+        previous="$dir/$tag"
+        [[ -d $previous/app && -s $previous/install.sh && ! -L $previous ]] || die '找不到原版本备份'
+        cp -a "$previous/app" "$previous/install.sh" "$work/"
+        if [[ -s $work/app/VERSION && $(release_id "$work") != "$(<"$work/app/VERSION")" ]]; then
+            die '备份内容与版本记录不符，已取消回滚'
+        fi
+    else
+        info '准备新版本源码'
+        prepare_source
+        mkdir "$work/app/admin-init"
+        chmod 755 "$work/app/admin-init"
+        if [[ -f $app/VERSION ]] && cmp -s "$app/VERSION" "$work/app/VERSION"; then
+            info '已经是相同版本，跳过构建'
+            setup_missing_admin
+            return
+        fi
+        tag=candidate
+    fi
+    info "目标版本 $(version_of "$work/app")"
+    check_release "$work/app"
+    info '备份原源码、私有配置和 PostgreSQL，固定当前镜像'
+    backup=$(mktemp -d "$dir/release-$(date +%Y%m%d-%H%M%S)-XXXXXXXX")
+    save_install "$backup"
+    pin_images "$backup"
+    info "切换前备份 $backup"
+    if [[ $action == update ]]; then
+        info '构建候选镜像，当前服务仍在运行'
+        printf 'services:\n  backend:\n    image: %s-backend:candidate\n  caddy:\n    image: %s-caddy:candidate\n' \
+            "$project" "$project" > "$work/build.yaml"
+        app="$work/app" compose -f "$work/build.yaml" build backend caddy
+    fi
+    local frontend=caddy
+    if grep -Fxq '  web:' "$work/app/compose.yaml"; then frontend=web; fi
+    docker image inspect "$project-backend:$tag" "$project-$frontend:$tag" >/dev/null ||
+        die '目标镜像不完整，保留当前服务'
+    info '切换前后端并检查网页和 API'
+    switch_backup=$backup
+    stop_old_entry
+    mv "$app" "$work/original"
+    mv "$work/app" "$app"
+    mv "$work/install.sh" "$dir/install.sh"
+    activate_images "$tag"
+    ready
+    printf '%s\n' "${backup##*/}" > "$work/previous-release"
+    mv "$work/previous-release" "$dir/previous-release"
+    switch_backup=
+    # 仅清理已停用的旧入口容器。回滚用的镜像标签、应用备份和卷保留。
+    if [[ $frontend == caddy ]] && grep -Fxq '  web:' "$backup/app/compose.yaml"; then
+        app="$backup/app" compose rm -f web || printf '旧 web 容器未清理，请检查其状态。\n' >&2
+    elif [[ $frontend == web && -z $https_host ]]; then
+        app="$backup/app" compose rm -f caddy || printf '已停用的 Caddy 容器未清理。\n' >&2
+    fi
+    info "版本切换成功，当前版本 $(version_of "$app")"
+    if [[ $action == update ]]; then
+        info '应用已更新，正在检查系统管理员'
+        setup_missing_admin
+    fi
+}
+
 main() {
     case "$action" in
-        -h|--help|help) echo 'bash install.sh [install|migrate-caddy|enable-https|repair-storage|start|stop|restart|status|logs]'; return ;;
-        install|migrate-caddy|enable-https|repair-storage|start|stop|restart|status|logs) ;;
+        -h|--help|help) echo 'bash install.sh [install|update|rollback|backup|version|init-admin|migrate-caddy|enable-https|repair-storage|start|stop|restart|status|logs]'; return ;;
+        install|update|rollback|backup|version|init-admin|migrate-caddy|enable-https|repair-storage|start|stop|restart|status|logs) ;;
         *) die '未知命令，请用 --help 查看用法' ;;
     esac
     [[ $(uname -s) == Linux ]] || die '请在 Linux 主机运行'
     [[ $dir == /* && $dir != / && ! -L $dir && $dir != *'/../'* && $dir != */.. ]] || die '安装目录需为独立的绝对路径'
+    if [[ $action == version ]]; then
+        [[ -f $app/compose.yaml ]] || die '请先安装'
+        printf 'DocTrace %s\n' "$(version_of "$app")"
+        return
+    fi
     check_tools
     if [[ ! -e $dir && $action == install ]]; then mkdir -p -m 700 "$dir"; fi
     [[ -d $dir && -O $dir ]] || die "目录不存在或不属于当前用户：$dir"
@@ -583,7 +956,14 @@ main() {
         fi
         if [[ $action == install ]]; then info '检测到已有安装，复用原源码、数据卷和配置'; fi
     fi
+    export COMPOSE_PARALLEL_LIMIT=1
     case "$action" in
+        update|rollback|backup|init-admin)
+            require_live_install
+            if [[ $action == init-admin ]]; then setup_missing_admin; return; fi
+            [[ ! -e $app/admin-init/password ]] || die '请先执行 init-admin 完成未结束的管理员初始化'
+            if [[ $action == backup ]]; then backup_install; else switch_release; fi
+            return ;;
         migrate-caddy) migrate_caddy; return ;;
         enable-https) enable_https ;;
         repair-storage) repair_storage ;;
@@ -597,12 +977,12 @@ main() {
     fi
     compose config -q
     # 串行构建，减少小型虚拟机同时运行 Maven 和 Node 的内存压力。
-    export COMPOSE_PARALLEL_LIMIT=1
     info '构建并启动服务，首次运行需要拉取镜像和构建依赖'
     if ! compose up -d --build --wait --wait-timeout 420; then
         compose ps || true
         die "部署未完成，配置和数据已保留。运行 bash $dir/install.sh logs 检查后重新 start"
     fi
+    finish_admin_setup
     ready
 }
 

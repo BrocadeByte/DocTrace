@@ -16,7 +16,7 @@ Linux 单机部署使用五个容器，分别运行 Caddy、应用后端、Postg
 docker info >/dev/null && echo "Docker 可用"
 docker compose version
 docker compose up --help | grep -E -- '--wait( |$|-timeout)'
-for tool in curl openssl tar gzip flock stat sed awk grep; do
+for tool in curl openssl tar gzip flock stat sed awk grep wc sha256sum cmp; do
   command -v "$tool" >/dev/null || echo "缺少命令 $tool"
 done
 ```
@@ -45,7 +45,20 @@ root 默认使用 `/opt/doctrace`，普通用户使用 `$HOME/.local/share/doctr
 | 视觉模型 | 默认关闭图片解析。可复用具备图片理解能力的对话模型，也可单独填写兼容接口 |
 | 联网搜索 | 默认关闭，选 2 后输入 You.com Key |
 | 本机服务凭据 | 数据库用户名、密码、MinIO 用户名、密码和 JWT 签名密钥逐项填写。每项按回车都能独立随机生成 |
+| 系统管理员 | 用户名默认 `admin`。输入两次自设密码，或按回车生成随机密码。随机密码只在当前终端显示一次，请立即保存 |
 | 确认 | 回车开始部署，选 2 取消 |
+
+### 首次登录
+
+安装器确认管理员已就绪后，从首页用第 7 步的用户名和密码登录，默认进入用户管理。管理员可启停账号、查看用量统计。要创建群组、上传文档或提问，请另行注册普通账号。
+
+管理员用户名允许 1 到 64 位英文字母、数字、下划线和短横线。自设密码须包含英文字母和数字，至少 12 位，最多 72 个 UTF-8 字节，不能包含空白或控制符。
+
+安装期间，密码临时保存在私有安装目录的 `app/admin-init/password`，后端只读挂载该目录。安装器确认数据库中的管理员身份后删除密码文件。若部署中断，请保留安装目录并用 `bash install.sh start` 重试。请勿分享或提交安装目录。
+
+第 7 步仅在全新安装时执行。升级时如果没有管理员，可以选择补建或跳过，也可稍后执行 `bash install.sh init-admin`。补建会短暂重建后端容器。已有管理员时保留原账号和密码，不会提升普通账号的权限。
+
+### 模型和服务凭据
 
 OpenAI 兼容对话服务默认请求 `/v1/chat/completions`。向量接口默认请求 `/v1/embeddings`。安装器会移除基础地址末尾的 `/v1`，向量接口若有自定义路径请单独填写。容器里的 localhost 指向容器自身。使用本机模型时请提供容器能访问的地址。
 
@@ -60,11 +73,58 @@ OpenAI 兼容对话服务默认请求 `/v1/chat/completions`。向量接口默�
 | `DT_DB_USER`、`DT_DB_PASSWORD` | PostgreSQL 初始化和后端连接共用。已有数据卷时仅编辑文件不会修改数据库内的账号密码 |
 | `DT_ACCESS`、`DT_SECRET` | MinIO 账号和密码，后端使用同一对值 |
 | `DT_JWT` | 后端签名密钥，变更会使已签发的访问令牌失效 |
+| `DT_ADMIN_USERNAME` | 首次创建系统管理员时使用的用户名。管理员密码不写入 `secrets.env` |
 | `DT_CHAT_KEY`、`DT_DASH_KEY` | 分别用于 OpenAI 兼容和 DashScope 原生接口，只填所选接口 |
 | `DT_EMBED_KEY` | 向量服务 |
 | `DT_VISION_KEY`、`DT_WEB_KEY` | 仅启用独立视觉服务或联网搜索时填写对应项 |
 
-## 从 Nginx 迁移到 Caddy
+## 已有服务器升级
+
+**已部署 Caddy 的服务器直接执行 `update`。** 脚本重建前端 Caddy 镜像和后端镜像，沿用域名、绑定端口和现有证书卷。无需执行 `migrate-caddy` 或重新运行 `enable-https`。
+
+适用于通过本项目单机脚本部署、服务正在运行的服务器。推送仓库后，服务器不会自动更新。请使用原安装用户，确认安装目录、可用磁盘空间和备份位置，安排维护窗口。更新前请结束上传和长对话。
+
+### 第一次升级旧安装
+
+旧版安装目录里的脚本还不认识 `update`。从新版源码根目录执行 `bash install.sh update`，或者在新版已发布到 GitHub 的 `master` 后，在服务器上下载并核对脚本。以下示例使用 root 默认目录。普通用户默认目录为 `$HOME/.local/share/doctrace`，自定义部署请换成原路径。
+
+```bash
+export DOCTRACE_HOME=/opt/doctrace
+cd "$DOCTRACE_HOME" || exit 1
+bash install.sh status
+curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/install.sh -o update-doctrace.sh
+less update-doctrace.sh
+bash update-doctrace.sh backup
+bash update-doctrace.sh update
+bash install.sh version
+```
+
+逐条执行，下载或备份失败时先解决错误。请不要提前覆盖原来的 `install.sh`。更新成功后，脚本会把新管理命令一并安装到原目录。新旧版都使用同一个 `doctrace` Compose 项目，保留 `secrets.env`、访问地址、证书卷、数据库、文件和索引。较早的原版 Nginx 入口会随应用切换到 Caddy。
+
+### 日常更新与回滚
+
+```bash
+cd /opt/doctrace
+bash install.sh version
+bash install.sh update
+bash install.sh status
+```
+
+- `version` 显示交付文件内容摘要的前 12 位，旧版可能没有记录。安装目录的 `update` 下载 GitHub master，源码根目录的 `update` 使用该份源码。版本相同会跳过构建。
+- `update` 检查 Compose、表结构文件和必要的数据库字段。在 `release-*` 目录备份旧源码、脚本、配置和 PostgreSQL 数据，同时给运行中的应用镜像保留本地标签。升级不会自动修改表结构。若提示结构变化或配置不兼容，请先检查版本迁移说明，保留原部署。
+- 构建期间原服务可用。切换前后端时有短暂停机，脚本会检查服务健康状态、首页和未登录 API。切换失败会尝试恢复原应用。升级成功后可选择补建管理员，非交互环境请稍后手动执行 `bash install.sh init-admin`。
+- 升级后若业务验证失败，执行 `bash install.sh rollback`。该命令恢复上一次切换前的应用、镜像和管理脚本，继续使用当前配置和数据，不会导入旧数据库或删除升级后上传的文件。回滚到没有升级命令的旧版后，请重新使用新版脚本升级。
+- `previous-release` 记录上一次切换的备份目录。验证完成前请保留该目录和本地镜像，避免运行镜像清理命令。每次切换都需要足够的磁盘空间保存备份。
+
+### 手动备份
+
+执行 `bash install.sh backup` 将临时停止入口、后端、MinIO 和 Elasticsearch，完成后重新启动并检查服务。停机时长取决于文件和索引大小。自动升级前的备份只包含应用、配置和数据库，需要保留原始文档副本时请单独运行此命令。
+
+安装目录中的 `backup-*` 包含源码、脚本、`secrets.env`、PostgreSQL 自定义格式的 `database.dump`、MinIO 的 `objects.tar.gz`、检索卷的 `elastic.tar.gz` 和启用 HTTPS 时的 Caddy 卷归档。检索卷归档仅作离线副本，不能替代 Elasticsearch 快照。备份包含敏感信息，请加密保存到其他主机，并在隔离环境验证恢复。不要用 `down -v` 清理现有服务器。
+
+## 仅迁移旧版 Nginx 入口
+
+当前版本统一使用 Caddy，无需安装 Nginx。执行上面的 `update` 已包含旧入口迁移，检查通过后会清理已停用的 `web` 容器并保留回滚镜像。以下命令仅用于希望保留旧版应用源码、单独切换入口的服务器。
 
 如果 `docker ps` 中还有 `doctrace-web-1`，请用原安装用户执行以下命令。已开启 HTTPS 的安装会沿用原域名或 IP、证书卷和续期配置。纯 HTTP 安装沿用原绑定地址和端口。
 
@@ -153,4 +213,4 @@ bash install.sh restart
 
 ## 开发者自测
 
-在仓库根目录运行 `bash deploy/linux/test-install.sh`。测试用模拟 Docker、临时数据和虚拟密钥检查交互分支，不下载依赖。完整的镜像构建与服务联调需要真实 Linux Docker 环境。
+在仓库根目录运行 `bash deploy/linux/test-install.sh`。测试使用模拟 Docker、临时数据和虚拟密钥，覆盖安装、更新、备份、回滚和管理员初始化，不下载依赖。完整的镜像构建与服务联调需要真实 Linux Docker 环境。

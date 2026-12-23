@@ -112,7 +112,7 @@ Built on the **Spring AI Alibaba ReactAgent** graph execution engine, DocTrace s
 
 ### Enterprise-Grade Security
 
-- **Three-level role permissions**: Admin / Group Owner / Member, following the principle of least privilege.
+- **System and group roles**. Administrators manage accounts and usage. Regular users can own one group and join another as members.
 - **JWT dual-token flow**: Access Token (15 min) + Refresh Token (`httpOnly` Cookie + database rotation).
 - **BCrypt password hashing** with forced password changes.
 - **Group data isolation**: both vector retrieval and Elasticsearch retrieval apply `groupId` filters to prevent cross-group data leakage.
@@ -251,13 +251,15 @@ graph TB
 
 **Linux installation.** For a personal trial, start with 2 CPU cores, 4 GB of RAM and 20 GB of free disk space. Start [Docker Engine](https://docs.docker.com/engine/install/) and install the [Docker Compose v2 plugin](https://docs.docker.com/compose/install/linux/). The host needs internet access, Bash, curl, OpenSSL, tar and flock. The installer builds the application and starts its database, search and storage services in containers.
 
-Run the [installer](install.sh) in Bash.
+For a fresh installation, run the [installer](install.sh) in Bash. Caddy serves the frontend, proxies API requests and manages HTTPS certificates. For an existing server, see [Upgrades and rollback](#upgrades-and-rollback).
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/install.sh)
 ```
 
 Enter the endpoints, model names and API keys for chat and **512-dimensional embeddings**. Press Enter to generate database and MinIO credentials and a JWT signing key.
+
+On a fresh Linux installation, step 7 creates the system administrator. Accept `admin` or choose a username, then set a password or press Enter to generate one. Save the generated password immediately. It appears only once. Sign in from the home page to manage users. Reinstalling or restarting leaves existing accounts unchanged.
 
 | Browser location | First prompt | Default URL |
 | --- | --- | --- |
@@ -267,6 +269,25 @@ Enter the endpoints, model names and API keys for chat and **512-dimensional emb
 | Private network HTTPS testing | `4` for HTTPS with a local CA | `https://<private-IPv4>` or `https://localhost` |
 
 Once DocTrace is ready, open the page and register an account. Use your chosen port if you changed the default. Option 2 listens on all IPv4 interfaces over HTTP. Use it only on a trusted network.
+
+### Upgrades and rollback
+
+Existing Caddy deployments keep their hostname, certificate volumes, settings and data. No proxy migration is needed. Use the original installation account and directory. The example uses the root default. For a regular user, the default is `$HOME/.local/share/doctrace`.
+
+If `bash install.sh --help` does not list `update`, download and review the new script first. Run these commands one at a time and stop if a step fails.
+
+```bash
+cd /opt/doctrace || exit 1
+bash install.sh status
+curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/install.sh -o update-doctrace.sh
+less update-doctrace.sh
+bash update-doctrace.sh backup && bash update-doctrace.sh update
+bash install.sh version
+```
+
+For subsequent releases, run `bash install.sh update` in the installation directory. The script backs up application files, configuration and PostgreSQL before building. Switching services briefly interrupts access. If health checks fail, the script attempts to restore the previous application.
+
+Use `bash install.sh backup` in a maintenance window for a separate backup that includes uploaded files and certificate volumes. Use `bash install.sh rollback` to restore the previous application and script while keeping current data. Run `bash install.sh init-admin` to create a missing administrator. Existing accounts keep their passwords.
 
 [Linux installation guide (Chinese)](docs/linux-install.md) · [Local development](docs/local-development.en.md)
 
