@@ -19,7 +19,7 @@ import com.doctrace.rag.group.service.GroupMembershipService;
 import com.doctrace.rag.metrics.LlmEndpoint;
 import com.doctrace.rag.metrics.LlmModule;
 import com.doctrace.rag.metrics.collector.LlmUsageCollector;
-import com.doctrace.rag.metrics.cost.LlmCostCalculator;
+import com.doctrace.rag.settings.AiRuntime;
 import com.doctrace.rag.metrics.model.dto.LlmUsageRecordDTO;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -46,12 +46,9 @@ public class AssistantService {
     private final CurrentUserService currentUserService;
     private final ObjectMapper objectMapper;
     private final LlmUsageCollector llmUsageCollector;
-    private final LlmCostCalculator llmCostCalculator;
+    private final AiRuntime runtime;
 
     private static final Logger log = LoggerFactory.getLogger(AssistantService.class);
-    // 统计使用当前对话模型，避免切换供应商后仍按固定模型计算费用。
-    @org.springframework.beans.factory.annotation.Value("${doctrace.chat-model:${spring.ai.openai.chat.options.model:${spring.ai.dashscope.chat.options.model:qwen-plus}}}")
-    private String modelName = "qwen-plus";
     private static final int TOKEN_ESTIMATE_DIVISOR = 4;
 
     public AssistantService(
@@ -62,7 +59,7 @@ public class AssistantService {
             CurrentUserService currentUserService,
             ObjectMapper objectMapper,
             LlmUsageCollector llmUsageCollector,
-            LlmCostCalculator llmCostCalculator
+            AiRuntime runtime
     ) {
         this.messages = messages;
         this.assistantConversationService = assistantConversationService;
@@ -71,7 +68,7 @@ public class AssistantService {
         this.currentUserService = currentUserService;
         this.objectMapper = objectMapper;
         this.llmUsageCollector = llmUsageCollector;
-        this.llmCostCalculator = llmCostCalculator;
+        this.runtime = runtime;
     }
 
     @Transactional
@@ -141,6 +138,7 @@ public class AssistantService {
     }
 
     private GenerationContext create(Long user, AssistantChatRequest request, AssistantClarification card, Long cardId) {
+        runtime.requireChat(runtime.current());
         Long questionId;
         if (request.retryMessageId() == null) {
             questionId = assistantConversationService.saveUserMessage(user, new AssistantMessageCreateDTO(
@@ -239,10 +237,15 @@ public class AssistantService {
         return text.length() / TOKEN_ESTIMATE_DIVISOR;
     }
 
-    /**
-     * 记录 LLM 用量。
-     * <p>统计记录通过 try-catch 保护，确保不影响主业务流程。</p>
-     */
+    public AiRuntime.Snapshot models() {
+        return runtime.current();
+    }
+
+    public <T> T withModels(AiRuntime.Snapshot snapshot, java.util.function.Supplier<T> work) {
+        return runtime.using(snapshot, work);
+    }
+
+    /** 统计失败不影响本轮回答。 */
     public void recordUsage(
             Long userId,
             Long groupId,
@@ -255,12 +258,13 @@ public class AssistantService {
             String errorMessage
     ) {
         try {
+            var snapshot = runtime.current();
             long latencyMs = System.currentTimeMillis() - startTime;
             int promptTokens = estimateTokens(userMessage);
             int completionTokens = estimateTokens(reply);
             int totalTokens = promptTokens + completionTokens;
 
-            BigDecimal costAmount = llmCostCalculator.calculate(modelName, promptTokens, completionTokens);
+            BigDecimal costAmount = snapshot.prices().calculate(snapshot.model(), promptTokens, completionTokens);
 
             LlmUsageRecordDTO record = LlmUsageRecordDTO.builder()
                     .userId(userId)
@@ -276,7 +280,7 @@ public class AssistantService {
                     .latencyMs(latencyMs)
                     .success(success)
                     .errorMessage(errorMessage)
-                    .modelName(modelName)
+                    .modelName(snapshot.model())
                     .build();
 
             llmUsageCollector.record(record);

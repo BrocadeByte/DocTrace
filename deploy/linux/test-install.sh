@@ -104,6 +104,7 @@ grep -Fq './admin-init:/run/doctrace-admin:ro' "$DOCTRACE_HOME/app/compose.yaml"
 grep -Fq 'ARGUS_RAG_DEV_ADMIN_PASSWORD_FILE: /run/doctrace-admin/password' "$DOCTRACE_HOME/app/compose.yaml"
 grep -Eq "^DT_DB_USER='dt_[0-9a-f]{16}'$" "$cfgfile"
 grep -Eq "^DT_ACCESS='[0-9a-f]{20}'$" "$cfgfile"
+grep -Eq "^DT_CONFIG_KEY='[0-9a-f]{64}'$" "$cfgfile"
 grep -Eq "^DT_JWT='[0-9a-f]{64}'$" "$cfgfile"
 for name in DT_DB_PASSWORD DT_SECRET; do
   grep -Eq "^$name='[0-9a-f]{48}'$" "$cfgfile"
@@ -163,6 +164,8 @@ cmp "$tmp/before" "$cfgfile"
 echo 'Testing old Caddy installation and rollback'
 rm "$DOCTRACE_HOME/app/VERSION"
 sed -i '/^      ARGUS_RAG_DEV_ADMIN_/d; /^  backend:$/,/^    depends_on:$/ { /^    volumes:$/d; /admin-init:/d; }' "$file"
+sed -i '/^      DOCTRACE_CONFIG_KEY:/d; /^      DOCTRACE_TRUSTED_AI_ORIGINS:/d' "$file"
+sed -i '/^DT_CONFIG_KEY=/d' "$cfgfile"
 cp "$file" "$tmp/old-compose"
 echo 'legacy installer' > "$DOCTRACE_HOME/install.sh"
 sed -i '/^DT_ADMIN_USERNAME=/d' "$cfgfile"
@@ -180,7 +183,11 @@ dump_fail=1 reject update
 grep -q '数据库备份校验失败' "$tmp/err"
 build_fail=1 reject update
 if grep -q ' stop ' "$tmp/docker-calls"; then exit 1; fi
+cmp "$cfgfile" "$tmp/upgrade-env"
 cutover_fail=1 reject update
+grep -Eq "^DT_CONFIG_KEY='[0-9a-f]{64}'$" "$cfgfile"
+sed '/^DT_CONFIG_KEY=/d' "$cfgfile" | cmp - "$tmp/upgrade-env"
+cp "$cfgfile" "$tmp/upgrade-env"
 grep -q '已恢复切换前' "$tmp/err"
 grep -q 'image tag doctrace-backend:release-.* doctrace-backend:latest' "$tmp/docker-calls"
 cmp "$file" "$tmp/old-compose"
@@ -203,6 +210,14 @@ grep -q '管理员 upgrade_ops 已就绪' "$tmp/new-admin"
 sed '/^DT_ADMIN_USERNAME=/d' "$cfgfile" | cmp - "$tmp/upgrade-env"
 if grep -Eq ' down |volume rm| up .* (db|search|storage)( |$)' "$tmp/docker-calls"; then exit 1; fi
 echo 'PASS: guarded update, failed backup/build/cutover, fallback, manual rollback and admin choices'
+export DOCTRACE_HOME="$tmp/deferred"
+mkdir -p "$DOCTRACE_HOME"
+run install <<< $'\n\n\n\n\n\nembed-only\n\n\n\n\n\n\n\n1' > "$tmp/deferred.log" 2>&1
+grep -Fxq "DT_CHAT_KEY=''" "$DOCTRACE_HOME/secrets.env"
+grep -Fxq "DT_EMBED_KEY='embed-only'" "$DOCTRACE_HOME/secrets.env"
+grep -Fxq "DT_VISION_ENABLED='false'" "$DOCTRACE_HOME/secrets.env"
+grep -Fxq "DT_WEB_ENABLED='false'" "$DOCTRACE_HOME/secrets.env"
+echo 'PASS: deferred AI setup with embedding-only credentials'
 export DOCTRACE_HOME="$tmp/other"
 mkdir -p "$DOCTRACE_HOME"
 dash_inputs=$'\n\n2\n\n\ndash-example\n\n\n\nembed-example\n\n\nbad-name\ndemo_user\ncustom-db-example\nstorage_user\ncustom-storage-example\ntoo-short\nexample-only-32-or-more-characters-here\n'

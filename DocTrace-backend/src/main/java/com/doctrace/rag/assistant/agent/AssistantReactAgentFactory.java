@@ -12,6 +12,7 @@ import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
 import com.doctrace.rag.assistant.memory.AssistantShortTermMemoryHook;
 import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
+import com.doctrace.rag.settings.AiRuntime;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.stereotype.Component;
 
@@ -70,7 +71,7 @@ public class AssistantReactAgentFactory {
     ) {
         com.alibaba.cloud.ai.graph.agent.Builder builder = ReactAgent.builder()
                 .name("assistant_chat_agent")
-                .model(chatModel)
+                .model(chatModel instanceof AiRuntime live ? live.current().chat() : chatModel)
                 .instruction(instruction)
                 .compileConfig(CompileConfig.builder()
                         .saverConfig(SaverConfig.builder().register(saver).build())

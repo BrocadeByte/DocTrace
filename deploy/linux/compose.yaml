@@ -79,6 +79,8 @@ services:
       MINIO_BUCKET: doctrace-documents
       ARGUS_RAG_JWT_SECRET: ${DT_JWT:?required}
       REFRESH_COOKIE_SECURE: "false"
+      DOCTRACE_CONFIG_KEY: ${DT_CONFIG_KEY:-}
+      DOCTRACE_TRUSTED_AI_ORIGINS: ${DT_TRUSTED_AI_ORIGINS:-}
       CHAT_PROVIDER: ${DT_PROVIDER:?required}
       CHAT_BASE_URL: ${DT_CHAT_URL:?required}
       CHAT_MODEL: ${DT_CHAT_MODEL:?required}

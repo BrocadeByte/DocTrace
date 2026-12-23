@@ -303,8 +303,12 @@ configure() {
         done
     fi
     info '2/7 对话模型（所有 Key 均隐藏输入）'
-    choice '1 OpenAI 兼容接口（含 DeepSeek） / 2 阿里云 DashScope 原生接口' 1 12
-    if [[ $answer == 1 ]]; then
+    choice '1 OpenAI 兼容接口 / 2 DashScope 原生接口 / 3 安装后由系统管理员配置 AI 服务' 3 123
+    if [[ $answer == 3 ]]; then
+        provider=openai
+        model=gpt-4o-mini
+        vision=false
+    elif [[ $answer == 1 ]]; then
         provider=openai
         url '对话基础地址，例如 https://api.deepseek.com（自动追加 /v1/chat/completions）' ''
         chat_url=${answer%/v1}
@@ -324,19 +328,23 @@ configure() {
     embed_path=$answer
     ask '向量模型名' text-embedding-v3; embed_model=$answer
     ask '向量 API Key' '' yes; embed_key=$answer
-    info '4/7 PDF 与 Word 图像解析（启用后可能向模型发送图片）'
-    choice '1 关闭 / 2 复用支持图片的对话模型 / 3 独立 OpenAI 兼容视觉服务' 1 123
-    case $answer in
-        1) vision=false ;;
-        3) url '视觉服务基础地址' ''; vision_url=${answer%/v1}
-           ask '视觉模型名'; vision_model=$answer
-           ask '视觉 API Key' '' yes; vision_key=$answer ;;
-    esac
-    info '5/7 可选联网搜索'
-    choice '启用 You.com 网页搜索与阅读？1 否 / 2 是' 1 12
-    if [[ $answer == 2 ]]; then
-        web=true
-        ask 'You.com API Key' '' yes; web_key=$answer
+    if [[ -z $chat_key && -z $dash_key ]]; then
+        info '4/7、5/7 视觉与联网默认关闭，部署后可在 AI 服务中配置'
+    else
+        info '4/7 PDF 与 Word 图像解析（启用后可能向模型发送图片）'
+        choice '1 关闭 / 2 复用支持图片的对话模型 / 3 独立 OpenAI 兼容视觉服务' 1 123
+        case $answer in
+            1) vision=false ;;
+            3) url '视觉服务基础地址' ''; vision_url=${answer%/v1}
+               ask '视觉模型名'; vision_model=$answer
+               ask '视觉 API Key' '' yes; vision_key=$answer ;;
+        esac
+        info '5/7 可选联网搜索'
+        choice '启用 You.com 网页搜索与阅读？1 否 / 2 是' 1 12
+        if [[ $answer == 2 ]]; then
+            web=true
+            ask 'You.com API Key' '' yes; web_key=$answer
+        fi
     fi
     info '6/7 本机服务凭据（全部可以直接回车，统一保存到 secrets.env）'
     local db_user password access secret jwt
@@ -348,7 +356,9 @@ configure() {
     configure_admin
     local endpoint="http://$bind:$port"
     if [[ -n $https_host ]]; then endpoint="https://$https_host"; fi
-    printf '\n目录 %s，网页 %s，对话 %s，向量 %s，视觉 %s，联网 %s\n' "$dir" "$endpoint" "$model" "$embed_model" "$vision" "$web"
+    local chat_summary=$model
+    if [[ -z $chat_key && -z $dash_key ]]; then chat_summary='待管理员配置'; fi
+    printf '\n目录 %s，网页 %s，对话 %s，向量 %s，视觉 %s，联网 %s\n' "$dir" "$endpoint" "$chat_summary" "$embed_model" "$vision" "$web"
     choice '保存配置并开始部署？1 是 / 2 取消' 1 12
     [[ $answer == 1 ]] || exit 0
     exec 3>&-
@@ -361,6 +371,7 @@ configure() {
     save_value DT_DB_USER "$db_user"
     save_value DT_DB_PASSWORD "$password"
     save_value DT_JWT "$jwt"
+    save_config_key
     save_value DT_ACCESS "$access"
     save_value DT_SECRET "$secret"
     save_value DT_PROVIDER "$provider"
@@ -744,9 +755,32 @@ backup_install() {
     ready
 }
 
-# 允许官方 Nginx、Caddy 和本次新增管理员配置之间的变化。未知修改不自动覆盖。
+save_config_key() {
+    local config_key
+    config_key=$(random_hex 32) || die '配置密钥生成失败'
+    [[ $config_key =~ ^[0-9a-f]{64}$ ]] || die '配置密钥格式异常'
+    save_value DT_CONFIG_KEY "$config_key"
+}
+
+# 升级只补一次密钥。回滚代码也保留它，以便再次升级时解密已有设置。
+ensure_config_key() {
+    grep -q '^      DOCTRACE_CONFIG_KEY:' "$work/app/compose.yaml" || return 0
+    if grep -q '^DT_CONFIG_KEY=' "$cfg"; then
+        grep -Eq "^DT_CONFIG_KEY='[0-9a-fA-F]{64}'$" "$cfg" || die '配置密钥格式异常，请检查原 secrets.env，切勿重新生成'
+        return
+    fi
+    cp "$cfg" "$work/secrets.env"
+    save_config_key
+    chmod 600 "$work/secrets.env"
+    mv "$work/secrets.env" "$cfg"
+    info '已在 secrets.env 中补充 AI 配置加密密钥，请妥善备份'
+}
+
+# 仅放行已知的入口、管理员和 AI 配置变量变化。
 normalize_compose() {
     sed -e '/^#/d' -e 's/^  web:$/  caddy:/' \
+        -e '/^      DOCTRACE_CONFIG_KEY: ${DT_CONFIG_KEY:-}$/d' \
+        -e '/^      DOCTRACE_TRUSTED_AI_ORIGINS: ${DT_TRUSTED_AI_ORIGINS:-}$/d' \
         -e '/^      ARGUS_RAG_DEV_ADMIN_/d' \
         -e '/^  backend:$/,/^    depends_on:$/ { /^    volumes:$/d; /admin-init:\/run\/doctrace-admin:ro$/d; }' \
         "$1/compose.yaml"
@@ -879,6 +913,7 @@ switch_release() {
     if grep -Fxq '  web:' "$work/app/compose.yaml"; then frontend=web; fi
     docker image inspect "$project-backend:$tag" "$project-$frontend:$tag" >/dev/null ||
         die '目标镜像不完整，保留当前服务'
+    ensure_config_key
     info '切换前后端并检查网页和 API'
     switch_backup=$backup
     stop_old_entry

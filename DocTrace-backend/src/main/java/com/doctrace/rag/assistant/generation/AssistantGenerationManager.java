@@ -59,7 +59,8 @@ public class AssistantGenerationManager {
             return n == null ? 1 : n+1;
         });
         try {
-            var t = new GenerationTask(prepare.get());
+            var models = service.models();
+            var t = new GenerationTask(service.withModels(models, prepare), models);
             if (t.context.runId() == null) release(user);
             else tasks.put(t.context.runId(), t);
             return t;
@@ -100,6 +101,10 @@ public class AssistantGenerationManager {
     }
 
     private AssistantChatResponse generate(GenerationTask task, boolean stream) {
+        return service.withModels(task.models, () -> generateBound(task, stream));
+    }
+
+    private AssistantChatResponse generateBound(GenerationTask task, boolean stream) {
         var c = task.context;
         var r = c.request();
         boolean ok = false;

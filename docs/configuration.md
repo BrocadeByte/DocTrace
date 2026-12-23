@@ -7,13 +7,32 @@
 
 两种方式都加载公共 application.yml。同一端口只启动一份后端。确保使用 JDK 21，重新导入 Maven，取消运行参数中的其他 profile。修改 Windows 用户环境变量后重启 IDE 和启动它的工具箱。前端在 DocTrace-frontend 下运行 npm run dev，默认端口 5173，代理到 8080。
 
+## AI 服务热更新
+
+系统管理员在「AI 服务」中按项保存。当前支持单后端实例。保存后先提交 PostgreSQL 事务，再替换进程内的客户端和费率快照，无需写入 YAML、更新容器环境或重启。新请求读取最新配置，已开始的请求继续使用原快照。多个后端实例之间不会主动同步。
+
+| 页面 | 可修改内容 | 生效范围 |
+| --- | --- | --- |
+| 对话模型 | OpenAI 兼容或 DashScope 原生接口、基础地址、API Key、模型名称、Temperature | 新问答、助手和摘要。Temperature 留空使用服务默认值 |
+| 联网搜索 | 开关、You.com 兼容搜索和网页提取地址、共用 Key | 新助手对话轮次。已打开的助手页重新获得焦点或轮询时更新入口 |
+| 视觉模型 | 开关、复用对话接口或配置独立的 OpenAI 兼容服务 | 新打开的文档解析会话。已入库文档需重新解析才会更新图片内容 |
+| 模型费率 | 按模型名称精确匹配，`*` 作为默认费率 | 每千 Token 输入和输出人民币单价。只影响后续用量记录，历史不重算 |
+
+费用按现有问答和助手用量记录估算。助手按本轮消息和回答的字符数估算 Token，无法覆盖全部模型调用、网页或向量服务账单。默认单价沿用项目原值，请按实际合同调整。
+
+- **优先级**　每页独立保存。已保存的整项配置优先于启动时的环境变量。选择「恢复默认」会清除该项覆盖值，回到部署默认值，可能停用服务。修改环境变量需要重启后端。向量模型、地址、维度和 API Key 始终从部署配置读取，后台不显示或修改它们。切换向量模型前需评估已有向量是否要重建。
+- **验证**　「测试连接」不保存。保存启用的服务会再次发起真实请求，可能计费。联网验证会搜索和读取 example.com，视觉验证使用内置测试图片。测试失败或版本过期会保留原设置。关闭服务不请求供应商。在同一地址保留原 Key 时输入框留空，更换地址或供应商需重新输入。仅向可信服务发送凭据，使用 HTTPS 登录后台。
+- **地址**　OpenAI 兼容服务填写基础地址，可带末尾 `/v1`。默认允许公网 HTTPS 标准端口和原部署地址。内网模型可由部署者设置 `DOCTRACE_TRUSTED_AI_ORIGINS`，例如 `http://model:8000,https://gateway.internal:8443`，只写来源。搜索与阅读服务部署时应使用 HTTPS。更改可信来源需要重启。
+- **加密与恢复**　配置内容使用 AES-256-GCM 加密。后端启动时需要创建 `ai_service_settings` 和 `ai_service_settings_audit` 的权限。审计仅记录分组、版本、操作者、动作和时间。Linux 单机脚本自动生成 `DT_CONFIG_KEY`。手动部署可用 `openssl rand -hex 32` 生成一次，将结果安全保存为 `DOCTRACE_CONFIG_KEY`。迁移时需使用原密钥。不配置密钥且没有已保存的密文时只读，存在无法解密的配置时会阻止启动。将数据库与密钥分别妥善保管，包含两者的整机备份需限制访问。
+
 ## local
 
 配置位于 DocTrace-backend/src/main/resources/application-local.yml。已有文件请保留，新环境可复制同目录的 application-local.yml.example 并修改地址、端口、账号、数据库密码及模型名。密钥引用保留为环境变量。该私有文件被 Git 忽略，编译时进入 target/classes，Maven 打包时从 JAR 排除。不要分享源码目录的完整压缩包或 target 目录。
 
 | Windows 用户变量 | 用途 |
 | --- | --- |
-| DOCTRACE_CHAT_API_KEY | OpenAI 兼容对话服务 |
+| DOCTRACE_CONFIG_KEY | AI 配置加密密钥，64 位十六进制字符 |
+| DOCTRACE_CHAT_API_KEY | OpenAI 兼容对话服务的部署默认值 |
 | DOCTRACE_EMBEDDING_API_KEY | 向量服务，未设置时兼容 ARGUS_EMBEDDING_API_KEY，避免设置空字符串 |
 | DOCTRACE_JWT_SECRET | JWT 签名，至少 32 字节 |
 | DOCTRACE_MINIO_ACCESS_KEY、DOCTRACE_MINIO_SECRET_KEY | 对象存储凭据 |
@@ -49,7 +68,7 @@ $result.results.web | Select-Object title, url
 
 普通聊天中手动开启“联网搜索”后，助手可以按需搜索或直接阅读本轮提供的公开网址。查询词和阅读网址会发送给供应商，请勿提交敏感信息或带有授权参数的链接。网页由供应商远程获取，应用校验初始网址和供应商声明的返回网址，无法逐跳检查供应商内部的重定向。知识库模式拒绝联网参数，对话模型和向量模型仍按各自配置调用。
 
-确认卡片在检索前保存快照，恢复时使用原记录的模式、群组和联网开关。SSE 的 `tool` 事件展示本轮进度。完成后只把已引用的来源编号、标题、域名和 URL 以及联网开关写入消息的 `structured_payload`，不保存完整网页和工具执行明细。无需新增数据库表。
+确认卡片在检索前保存快照，恢复时使用原记录的模式、群组和联网开关。SSE 的 `tool` 事件展示本轮进度。完成后只把已引用的来源编号、标题、域名和 URL 以及联网开关写入消息的 `structured_payload`，不保存完整网页和工具执行明细。联网会话本身沿用原消息表。
 
 ## dev 部署变量
 
@@ -59,6 +78,7 @@ $result.results.web | Select-Object title, url
 | --- | --- |
 | SERVER_PORT、SERVER_ADDRESS | 应用监听端口默认 8080，地址由 Spring Boot 绑定。Compose 通过 BACKEND_PORT 和 FRONTEND_PORT 设置对外端口 |
 | DB_URL、DB_USERNAME、DB_PASSWORD | JDBC 地址、用户名和密码。Compose 要求完整 DB_URL，格式为 jdbc:postgresql://主机:端口/库名。直接启动也可用 DB_HOST、DB_PORT、DB_NAME 组合。首次建库执行 sql/schema.sql |
+| DOCTRACE_CONFIG_KEY、DOCTRACE_TRUSTED_AI_ORIGINS | 后台配置加密密钥与可选可信服务来源，见上文 |
 | ARGUS_RAG_JWT_SECRET | 必填，至少 32 字节的随机签名密钥，不同环境独立设置 |
 | REFRESH_COOKIE_SECURE、JWT_ISSUER、JWT_ACCESS_MINUTES、JWT_REFRESH_DAYS、REFRESH_COOKIE_NAME | 默认 HTTPS Cookie，纯 HTTP 本地调试可将 REFRESH_COOKIE_SECURE 设为 false |
 | MINIO_ENDPOINT、MINIO_ACCESS_KEY、MINIO_SECRET_KEY、MINIO_BUCKET | 完整服务 URL、应用访问凭据和桶名。建议给应用单独分配权限 |

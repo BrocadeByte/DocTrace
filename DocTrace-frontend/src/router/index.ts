@@ -61,6 +61,12 @@ const router = createRouter({
           meta: { title: '用户管理', requireAdmin: true },
         },
         {
+          path: 'admin/ai-settings',
+          name: 'admin-ai-settings',
+          component: () => import('../views/admin/AiSettingsView.vue'),
+          meta: { title: 'AI 服务', requireAdmin: true },
+        },
+        {
           path: 'admin/metrics',
           name: 'admin-metrics',
           component: () => import('../views/admin/MetricsView.vue'),

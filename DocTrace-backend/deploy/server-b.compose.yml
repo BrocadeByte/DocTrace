@@ -46,6 +46,8 @@ services:
       SERVER_PORT: "${SERVER_PORT:-8080}"
       DB_USERNAME: "${DB_USERNAME:?required}"
       DB_PASSWORD: "${DB_PASSWORD:?required}"
+      DOCTRACE_CONFIG_KEY: "${DOCTRACE_CONFIG_KEY:-}"
+      DOCTRACE_TRUSTED_AI_ORIGINS: "${DOCTRACE_TRUSTED_AI_ORIGINS:-}"
       CHAT_PROVIDER: "${CHAT_PROVIDER:-dashscope}"
       DASHSCOPE_API_KEY: "${DASHSCOPE_API_KEY:-}"
       DASHSCOPE_BASE_URL: "${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com}"

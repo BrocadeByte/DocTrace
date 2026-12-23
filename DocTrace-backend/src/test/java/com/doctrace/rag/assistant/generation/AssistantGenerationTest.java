@@ -39,6 +39,8 @@ class AssistantGenerationTest {
                 mock(AssistantShortTermMemoryMaintenanceService.class));
         ReflectionTestUtils.setField(manager, "limit", 1);
         when(service.userId()).thenReturn(1L);
+        when(service.withModels(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> ((java.util.function.Supplier<?>)inv.getArgument(1)).get());
         var request = new AssistantChatRequest(7L, "查政策", AssistantToolMode.KB_SEARCH, 22L);
         var card = new AssistantClarification(UUID.randomUUID(), "ask", request.message(),
                 new AssistantClarification.Question("查哪项政策？", null, List.of(), false),
@@ -77,7 +79,7 @@ class AssistantGenerationTest {
 
     @Test
     void snapshotAndDeltasDoNotOverlap() throws Exception {
-        var task = new GenerationTask(null);
+        var task = new GenerationTask(null, null);
         var closed = new AtomicBoolean();
         task.append("段落🌊");
         var snapshot = task.read(-1, 0, closed);
@@ -104,6 +106,8 @@ class AssistantGenerationTest {
         row.setStatus("STOPPED");
         when(messages.findRun(id.toString())).thenReturn(row);
         when(service.userId()).thenReturn(1L);
+        when(service.withModels(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> ((java.util.function.Supplier<?>)inv.getArgument(1)).get());
         var ready = new CountDownLatch(1);
         var cancelled = new CountDownLatch(1);
         when(agent.execute(eq(1L), eq(request), isNull(), any(), any(), any())).thenAnswer(inv -> {

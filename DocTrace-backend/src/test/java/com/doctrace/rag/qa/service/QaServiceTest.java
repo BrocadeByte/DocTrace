@@ -5,6 +5,7 @@ import com.doctrace.rag.common.enums.SystemRole;
 import com.doctrace.rag.group.service.GroupMembershipService;
 import com.doctrace.rag.metrics.collector.LlmUsageCollector;
 import com.doctrace.rag.metrics.cost.LlmCostCalculator;
+import com.doctrace.rag.settings.AiRuntime;
 import com.doctrace.rag.qa.model.EvidenceLevel;
 import com.doctrace.rag.qa.model.dto.AskQuestionRequest;
 import com.doctrace.rag.qa.model.vo.AskQuestionResponse;
@@ -46,6 +47,15 @@ class QaServiceTest {
     @Mock
     private QaRecordPersistenceService qaRecordPersistenceService;
 
+    private AiRuntime runtime() {
+        var runtime = org.mockito.Mockito.mock(AiRuntime.class);
+        var snapshot = new AiRuntime.Snapshot(java.util.Map.of(), "qwen-plus", null, null, null, llmCostCalculator);
+        when(runtime.current()).thenReturn(snapshot);
+        when(runtime.using(org.mockito.ArgumentMatchers.eq(snapshot), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> ((java.util.function.Supplier<?>)inv.getArgument(1)).get());
+        return runtime;
+    }
+
     @Test
     @DisplayName("同步问答应持久化记录并返回 recordId")
     void shouldPersistSyncAnswerAndReturnRecordId() {
@@ -54,7 +64,7 @@ class QaServiceTest {
                 qaChatService,
                 currentUserService,
                 llmUsageCollector,
-                llmCostCalculator,
+                runtime(),
                 qaRecordPersistenceService
         );
         AskQuestionRequest request = new AskQuestionRequest();
@@ -103,7 +113,7 @@ class QaServiceTest {
                 qaChatService,
                 currentUserService,
                 llmUsageCollector,
-                llmCostCalculator,
+                runtime(),
                 qaRecordPersistenceService
         );
         AskQuestionRequest request = new AskQuestionRequest();

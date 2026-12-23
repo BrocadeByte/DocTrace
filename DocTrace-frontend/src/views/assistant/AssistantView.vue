@@ -79,6 +79,7 @@ watch(activeSessionId, id => {
   void router.replace({query: {...route.query, sessionId: id ?? undefined}})
 }, {flush:'sync'})
 onBeforeUnmount(() => {
+  window.removeEventListener('focus', refreshWebCapability)
   disposed = true
   historyVersion++
   window.clearInterval(poll)
@@ -462,13 +463,22 @@ function openCitation(c: AssistantCitationItem, groupId: number | null) {
 }
 
 // ── Init ──
+async function refreshWebCapability() {
+  const available = await fetchWebCapability().catch(() => false)
+  if (disposed) return
+  webAvailable.value = available
+  if (!available) webEnabled.value = false
+}
+
 onMounted(async () => {
-  await Promise.all([loadSessions(), loadGroupsIfNeeded(),
-    fetchWebCapability().then(ok => { webAvailable.value = ok }).catch(() => { webAvailable.value = false })])
+  window.addEventListener('focus', refreshWebCapability)
+  await Promise.all([loadSessions(), loadGroupsIfNeeded(), refreshWebCapability()])
   if (disposed) return
   // 其他窗口启动任务时，当前窗口也能发现并订阅。
+  let ticks = 0
   poll = window.setInterval(async () => {
     if (document.hidden || disposed) return
+    if (++ticks % 3 === 0) void refreshWebCapability()
     await loadSessions(true)
     if (!disposed && !loadingHistory.value && !streaming.value && activeSession.value?.generating) refreshCurrent()
   }, 5000)

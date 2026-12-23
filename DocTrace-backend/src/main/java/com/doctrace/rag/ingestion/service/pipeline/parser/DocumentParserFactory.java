@@ -1,6 +1,8 @@
 package com.doctrace.rag.ingestion.service.pipeline.parser;
 
 import com.doctrace.rag.common.exception.BusinessException;
+import com.doctrace.rag.settings.AiRuntime;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -37,17 +39,25 @@ import java.util.Map;
 @Component
 public class DocumentParserFactory {
 
-    private final DocumentVision vision;
+    private final Supplier<DocumentVision> vision;
 
     @Autowired
+    public DocumentParserFactory(AiRuntime runtime) {
+        this(defaultParsers(), () -> runtime.current().vision());
+    }
+
+    private static List<DocumentParser> defaultParsers() {
+        return List.of(new TxtDocumentParser(), new MdDocumentParser(),
+                new PdfDocumentParser(), new DocxDocumentParser());
+    }
+
     public DocumentParserFactory(DocumentVision vision) {
-        this(List.of(new TxtDocumentParser(), new MdDocumentParser(),
-                new PdfDocumentParser(), new DocxDocumentParser()), vision);
+        this(defaultParsers(), vision == null ? null : () -> vision);
     }
 
     /** 视觉会话按文档创建，预览和离线工具不触发模型调用。 */
     public VisionSession openVision() {
-        return vision == null ? VisionSession.local() : vision.open();
+        return vision == null ? VisionSession.local() : vision.get().open();
     }
 
     /** 扩展名到解析器的映射表，保持注册顺序 */
@@ -75,7 +85,7 @@ public class DocumentParserFactory {
         this(parsers, null);
     }
 
-    private DocumentParserFactory(List<DocumentParser> parsers, DocumentVision vision) {
+    private DocumentParserFactory(List<DocumentParser> parsers, Supplier<DocumentVision> vision) {
         this.vision = vision;
         for (DocumentParser parser : parsers) {
             register("txt", parser);

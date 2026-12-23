@@ -183,7 +183,7 @@ onMounted(() => {
     <!-- 页头 -->
     <div class="page-header">
       <h1>使用统计</h1>
-      <p>LLM 调用量、Token 消耗与费用分析</p>
+      <p>费用按请求当时的模型费率估算，调整费率不会重算历史费用。AI 助手的 Token 数根据消息和回答长度估算。</p>
     </div>
 
     <!-- 错误提示 -->
@@ -226,7 +226,7 @@ onMounted(() => {
             <path d="M12 1V23M17 5H9.5C7.567 5 6 6.567 6 8.5C6 10.433 7.567 12 9.5 12H14.5C16.433 12 18 13.567 18 15.5C18 17.433 16.433 19 14.5 19H6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </div>
-        <div class="kpi-card__label">今日费用（元）</div>
+        <div class="kpi-card__label">今日预估费用（元）</div>
         <div class="kpi-card__value">{{ formatCost(overview.todayCost) }}</div>
       </div>
       <div class="kpi-card kpi-card--green">
@@ -362,7 +362,7 @@ onMounted(() => {
               <th>用户</th>
               <th class="num-col">调用次数</th>
               <th class="num-col">Token</th>
-              <th class="num-col">费用</th>
+              <th class="num-col">预估费用</th>
             </tr>
           </thead>
           <tbody>
@@ -417,7 +417,7 @@ onMounted(() => {
               <th>群组</th>
               <th class="num-col">调用次数</th>
               <th class="num-col">Token</th>
-              <th class="num-col">费用</th>
+              <th class="num-col">预估费用</th>
             </tr>
           </thead>
           <tbody>

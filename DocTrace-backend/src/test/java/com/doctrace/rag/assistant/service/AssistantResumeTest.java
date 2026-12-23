@@ -10,7 +10,7 @@ import com.doctrace.rag.common.exception.BusinessException;
 import com.doctrace.rag.common.exception.ForbiddenException;
 import com.doctrace.rag.group.service.GroupMembershipService;
 import com.doctrace.rag.metrics.collector.LlmUsageCollector;
-import com.doctrace.rag.metrics.cost.LlmCostCalculator;
+import com.doctrace.rag.settings.AiRuntime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,7 +30,7 @@ class AssistantResumeTest {
     private final CurrentUserService user = mock(CurrentUserService.class);
     private final ObjectMapper json = new ObjectMapper();
     private final AssistantService service = new AssistantService(messages, conversation,
-            mock(com.doctrace.rag.assistant.mapper.AssistantSessionMapper.class), groups, user, json, mock(LlmUsageCollector.class), mock(LlmCostCalculator.class));
+            mock(com.doctrace.rag.assistant.mapper.AssistantSessionMapper.class), groups, user, json, mock(LlmUsageCollector.class), mock(AiRuntime.class));
 
     @BeforeEach
     void setup() throws Exception {

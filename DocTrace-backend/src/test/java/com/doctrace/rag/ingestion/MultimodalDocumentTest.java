@@ -169,6 +169,19 @@ class MultimodalDocumentTest {
         assertThat(result.blocks().getLast().type()).isEqualTo(ParsedDocument.Type.TABLE);
     }
 
+    private DocumentVision vision(ChatModel chat, boolean enabled, String model, String url, String key,
+                                  int limit, int timeout, int concurrency) {
+        var env = new org.springframework.mock.env.MockEnvironment()
+                .withProperty("document.vision.max-images", String.valueOf(limit))
+                .withProperty("document.vision.timeout-seconds", String.valueOf(timeout))
+                .withProperty("document.vision.max-concurrency", String.valueOf(concurrency));
+        var service = new com.doctrace.rag.settings.ServiceClients(env,
+                new com.doctrace.rag.engine.web.WebSearchProperties(), new com.fasterxml.jackson.databind.ObjectMapper());
+        var spec = new com.doctrace.rag.settings.AiSettings.Spec(url.isBlank() ? "reuse" : "openai",
+                url, model, null, enabled, "", key, List.of());
+        return service.vision(spec, chat, false);
+    }
+
     @Test
     void failedVisionRetainsNativeTextButNeverIndexesBlankScans() throws Exception {
         var vision = new VisionSession((bytes, mime, context) -> { throw new IOException("private"); }, 5);
@@ -190,15 +203,15 @@ class MultimodalDocumentTest {
             return new ChatResponse(List.of(new Generation(new AssistantMessage("识别结果"))));
         });
         for (String model : List.of("", "vision-test")) {
-            var session = new DocumentVision(chat, true, model, "", "", 1, 5, 1).open();
+            var session = vision(chat, true, model, "", "", 1, 5, 1).open();
             assertThat(session.describe(new byte[]{1, 2}, "image/png", "示例")).isEqualTo("识别结果");
             assertThat(session.available()).isFalse();
         }
         assertThat(prompts.getFirst().getOptions() == null || prompts.getFirst().getOptions().getModel() == null).isTrue();
         assertThat(prompts.getLast().getOptions().getModel()).isEqualTo("vision-test");
         assertThat(prompts.getFirst().getUserMessage().getMedia()).hasSize(1);
-        assertThat(new DocumentVision(chat, false, "", "", "", 1, 5, 1).open().available()).isFalse();
-        assertThatThrownBy(() -> new DocumentVision(chat, true, "vision", "https://example.org", "", 2, 20, 1))
+        assertThat(vision(chat, false, "", "", "", 1, 5, 1).open().available()).isFalse();
+        assertThatThrownBy(() -> vision(chat, true, "vision", "https://example.org", "", 2, 20, 1))
                 .isInstanceOf(BusinessException.class);
     }
 
@@ -240,7 +253,7 @@ class MultimodalDocumentTest {
         var chat = mock(ChatModel.class);
         when(chat.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(
                 new Generation(new AssistantMessage("左灯接线图 F99")))));
-        var factory = new DocumentParserFactory(new DocumentVision(chat, true, "", "", "", 10, 10, 1));
+        var factory = new DocumentParserFactory(vision(chat, true, "", "", "", 10, 10, 1));
         var chunkMapper = mock(DocumentChunkMapper.class);
         var written = new ArrayList<DocumentChunkEntity>();
         when(chunkMapper.insertBatch(anyList())).thenAnswer(inv -> {
@@ -330,7 +343,7 @@ class MultimodalDocumentTest {
         server.start();
         try {
             var chat = mock(ChatModel.class);
-            var dedicated = new DocumentVision(chat, true, "vl-doc",
+            var dedicated = vision(chat, true, "vl-doc",
                     "http://127.0.0.1:" + server.getAddress().getPort() + "/v1", "test-only", 1, 10, 1);
             assertThat(dedicated.open().describe(new byte[]{1, 2}, "image/png", "context")).isEqualTo("example");
             assertThat(captured.get()).contains("Bearer test-only", "vl-doc", "data:image/png;base64,");
@@ -350,7 +363,7 @@ class MultimodalDocumentTest {
                         .apiKey(System.getenv("ARGUS_TEST_VISION_KEY")).build())
                 .defaultOptions(OpenAiChatOptions.builder().model(System.getenv("ARGUS_TEST_VISION_MODEL")).build())
                 .retryTemplate(RetryTemplate.builder().maxAttempts(1).build()).build();
-        var vision = new DocumentVision(chat, true, "", "", "", 5, 90, 1);
+        var vision = vision(chat, true, "", "", "", 5, 90, 1);
         var wordBlocks = new DocxDocumentParser().parse(new ByteArrayInputStream(word()), vision.open()).blocks();
         var pdfBlocks = new PdfDocumentParser().parse(new ByteArrayInputStream(pdf(false)), vision.open()).blocks();
         var scanBlocks = new PdfDocumentParser().parse(new ByteArrayInputStream(pdf(true)), vision.open()).blocks();

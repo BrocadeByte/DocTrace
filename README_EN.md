@@ -257,7 +257,11 @@ For a fresh installation, run the [installer](install.sh) in Bash. Caddy serves 
 bash <(curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/install.sh)
 ```
 
-Enter the endpoints, model names and API keys for chat and **512-dimensional embeddings**. Press Enter to generate database and MinIO credentials and a JWT signing key.
+Enter the endpoint, model and API key for **512-dimensional embeddings**. Option 3 in step 2 defers chat, vision and web search setup until after installation. Press Enter to generate database and MinIO credentials and a JWT signing key.
+
+System administrators can use **AI 服务** to change the chat provider, URL, API key, model, temperature, web search and extraction endpoints, vision settings and CNY prices per 1,000 tokens. Changes apply to new requests and document parsing jobs. Historical costs stay unchanged. Testing and saving enabled services can incur charges. Embedding configuration stays in the deployment environment.
+
+The single backend instance persists encrypted overrides in PostgreSQL. Keep a protected backup of the generated `DT_CONFIG_KEY` from `secrets.env`. Restore it with the database. See [runtime configuration](docs/configuration.md#ai-服务热更新).
 
 On a fresh Linux installation, step 7 creates the system administrator. Accept `admin` or choose a username, then set a password or press Enter to generate one. Save the generated password immediately. It appears only once. Sign in from the home page to manage users. Reinstalling or restarting leaves existing accounts unchanged.
 
@@ -274,7 +278,7 @@ Once DocTrace is ready, open the page and register an account. Use your chosen p
 
 Existing Caddy deployments keep their hostname, certificate volumes, settings and data. No proxy migration is needed. Use the original installation account and directory. The example uses the root default. For a regular user, the default is `$HOME/.local/share/doctrace`.
 
-If `bash install.sh --help` does not list `update`, download and review the new script first. Run these commands one at a time and stop if a step fails.
+For the first upgrade to runtime AI settings, download and review the new installer separately. Older installers with an `update` command may reject the added Compose variables. Run these commands one at a time and stop if a step fails.
 
 ```bash
 cd /opt/doctrace || exit 1

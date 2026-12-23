@@ -5,7 +5,6 @@ import com.doctrace.rag.engine.web.WebSearchProvider;
 import com.doctrace.rag.engine.web.WebUrlValidator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.net.URI;
@@ -15,7 +14,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-@Service
 public class YoucomSearchService implements WebSearchProvider {
     private final WebSearchProperties.Youcom config;
     private final ObjectMapper json;

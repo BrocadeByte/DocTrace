@@ -9,10 +9,8 @@ import org.aspectj.lang.annotation.Pointcut;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
-import java.util.Arrays;
-
 /**
- * 操作日志 AOP 切面，记录被 {@link OperationLog} 标记的方法的入参、耗时和返回值。
+ * 操作日志 AOP 切面，记录被 {@link OperationLog} 标记的方法的耗时和状态，不记录请求内容或凭据。
  */
 @Slf4j
 @Component
@@ -28,10 +26,9 @@ public class LogAop {
     public Object logAroundAdvice(ProceedingJoinPoint joinPoint) throws Throwable {
         String className = joinPoint.getTarget().getClass().getSimpleName();
         String methodName = joinPoint.getSignature().getName();
-        String args = Arrays.toString(joinPoint.getArgs());
 
         long startTime = System.currentTimeMillis();
-        log.info("--> [{}] {}({})", className, methodName, args);
+        log.info("--> [{}] {}", className, methodName);
 
         try {
             Object result = joinPoint.proceed();
@@ -40,7 +37,7 @@ public class LogAop {
             return result;
         } catch (Throwable e) {
             long elapsed = System.currentTimeMillis() - startTime;
-            log.error("<-- [{}] {} FAIL [{}ms] {}", className, methodName, elapsed, e.toString());
+            log.error("<-- [{}] {} FAIL [{}ms] {}", className, methodName, elapsed, e.getClass().getSimpleName());
             throw e;
         }
     }

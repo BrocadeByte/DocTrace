@@ -6,7 +6,7 @@ import com.doctrace.rag.group.service.GroupMembershipService;
 import com.doctrace.rag.metrics.LlmEndpoint;
 import com.doctrace.rag.metrics.LlmModule;
 import com.doctrace.rag.metrics.collector.LlmUsageCollector;
-import com.doctrace.rag.metrics.cost.LlmCostCalculator;
+import com.doctrace.rag.settings.AiRuntime;
 import com.doctrace.rag.metrics.model.dto.LlmUsageRecordDTO;
 import com.doctrace.rag.qa.model.EvidenceLevel;
 import com.doctrace.rag.qa.rag.RetrievalStatus;
@@ -35,9 +35,6 @@ import java.util.concurrent.atomic.AtomicReference;
 public class QaService {
 
     private static final Logger log = LoggerFactory.getLogger(QaService.class);
-    // 统计使用当前对话模型，避免切换供应商后仍按固定模型计算费用。
-    @org.springframework.beans.factory.annotation.Value("${doctrace.chat-model:${spring.ai.openai.chat.options.model:${spring.ai.dashscope.chat.options.model:qwen-plus}}}")
-    private String modelName = "qwen-plus";
     private static final String INSUFFICIENT_EVIDENCE_CODE = "INSUFFICIENT_EVIDENCE";
     private static final String SYSTEM_ERROR_CODE = "SYSTEM_ERROR";
 
@@ -45,7 +42,7 @@ public class QaService {
     private final QaChatService qaChatService;
     private final CurrentUserService currentUserService;
     private final LlmUsageCollector llmUsageCollector;
-    private final LlmCostCalculator llmCostCalculator;
+    private final AiRuntime runtime;
     private final QaRecordPersistenceService qaRecordPersistenceService;
 
     /**
@@ -55,20 +52,20 @@ public class QaService {
      * @param qaChatService          问答对话服务，执行实际的检索和大模型问答
      * @param currentUserService     当前用户服务，用于获取当前登录用户
      * @param llmUsageCollector      LLM 用量采集器
-     * @param llmCostCalculator      LLM 费用计算器
+     * @param runtime               对话模型与费率快照
      */
     public QaService(
             GroupMembershipService groupMembershipService,
             QaChatService qaChatService,
             CurrentUserService currentUserService,
             LlmUsageCollector llmUsageCollector,
-            LlmCostCalculator llmCostCalculator,
+            AiRuntime runtime,
             QaRecordPersistenceService qaRecordPersistenceService) {
         this.groupMembershipService = groupMembershipService;
         this.qaChatService = qaChatService;
         this.currentUserService = currentUserService;
         this.llmUsageCollector = llmUsageCollector;
-        this.llmCostCalculator = llmCostCalculator;
+        this.runtime = runtime;
         this.qaRecordPersistenceService = qaRecordPersistenceService;
     }
 
@@ -85,15 +82,21 @@ public class QaService {
      * @return 问答响应
      */
     public AskQuestionResponse ask(HttpServletRequest request, AskQuestionRequest askQuestionRequest) {
+        var snapshot = runtime.current();
+        return runtime.using(snapshot, () -> ask(snapshot, askQuestionRequest));
+    }
+
+    private AskQuestionResponse ask(AiRuntime.Snapshot snapshot, AskQuestionRequest askQuestionRequest) {
         Long groupId = askQuestionRequest.getGroupId();
         groupMembershipService.requireGroupReadable(groupId);
+        runtime.requireChat(snapshot);
         Long userId = currentUserService.getRequiredCurrentUser().userId();
 
         QaChatService.AskResult result = qaChatService.askWithUsage(groupId, askQuestionRequest.getQuestion());
 
         boolean success = !RetrievalStatus.RETRIEVAL_FAILED.name().equals(result.response().reasonCode());
         String error = success ? null : result.response().reasonMessage();
-        Long recordId = saveQaRecord(
+        Long recordId = saveQaRecord(snapshot,
                 userId,
                 groupId,
                 askQuestionRequest.getQuestion(),
@@ -105,13 +108,13 @@ public class QaService {
                 success,
                 error
         );
-        recordUsage(userId, groupId, LlmEndpoint.QA_ASK, result.usage(), success, error);
+        recordUsage(snapshot, userId, groupId, LlmEndpoint.QA_ASK, result.usage(), success, error);
 
         return result.response().withRecordId(recordId);
     }
 
     /** 统一保存同步和流式 QA 记录，隐藏持久化服务的命令对象组装细节。 */
-    private Long saveQaRecord(Long userId, Long groupId, String question, String endpoint,
+    private Long saveQaRecord(AiRuntime.Snapshot snapshot, Long userId, Long groupId, String question, String endpoint,
                               AskQuestionResponse response,
                               com.doctrace.rag.qa.model.EvidenceLevel evidenceLevel,
                               QaChatService.UsageInfo usage,
@@ -123,7 +126,7 @@ public class QaService {
                 groupId,
                 question,
                 endpoint,
-                modelName,
+                snapshot.model(),
                 response,
                 evidenceLevel,
                 usage,
@@ -151,15 +154,21 @@ public class QaService {
      * @return 流式问答上下文
      */
     public QaChatService.StreamContext askStream(HttpServletRequest request, AskQuestionRequest askQuestionRequest) {
+        var snapshot = runtime.current();
+        return runtime.using(snapshot, () -> askStream(snapshot, askQuestionRequest));
+    }
+
+    private QaChatService.StreamContext askStream(AiRuntime.Snapshot snapshot, AskQuestionRequest askQuestionRequest) {
         Long groupId = askQuestionRequest.getGroupId();
         groupMembershipService.requireGroupReadable(groupId);
+        runtime.requireChat(snapshot);
         Long userId = currentUserService.getRequiredCurrentUser().userId();
 
         AtomicReference<QaChatService.UsageInfo> usageRef = new AtomicReference<>(
                 new QaChatService.UsageInfo(0, 0, 0, false, 0L));
         QaChatService.StreamContext rawContext = qaChatService.askStream(groupId, askQuestionRequest.getQuestion(), usage -> {
             usageRef.set(usage);
-            recordUsage(userId, groupId, LlmEndpoint.QA_STREAM_ASK, usage, true, null);
+            recordUsage(snapshot, userId, groupId, LlmEndpoint.QA_STREAM_ASK, usage, true, null);
         });
         StringBuilder answerBuilder = new StringBuilder();
         AtomicReference<Long> recordIdRef = new AtomicReference<>();
@@ -170,7 +179,7 @@ public class QaService {
                     AskQuestionResponse response = AskQuestionResponse.answered(
                             answerBuilder.toString(),
                             List.of());
-                    Long recordId = saveQaRecord(
+                    Long recordId = saveQaRecord(snapshot,
                             userId,
                             groupId,
                             askQuestionRequest.getQuestion(),
@@ -195,7 +204,7 @@ public class QaService {
                     String code = status != null ? status.name() :
                             insufficientEvidence ? INSUFFICIENT_EVIDENCE_CODE : SYSTEM_ERROR_CODE;
                     AskQuestionResponse response = AskQuestionResponse.unanswered(code, message, List.of());
-                    Long recordId = saveQaRecord(
+                    Long recordId = saveQaRecord(snapshot,
                             userId,
                             groupId,
                             askQuestionRequest.getQuestion(),
@@ -210,16 +219,16 @@ public class QaService {
                     recordIdRef.set(recordId);
                 });
         return new QaChatService.StreamContext(
-                persistedTokenStream,
+                snapshot.pin(persistedTokenStream),
                 rawContext.documents(),
                 rawContext.evidenceLevel(),
                 recordIdRef);
     }
 
-    private void recordUsage(Long userId, Long groupId, String endpoint,
+    private void recordUsage(AiRuntime.Snapshot snapshot, Long userId, Long groupId, String endpoint,
                              QaChatService.UsageInfo usage, boolean success, String errorMessage) {
         try {
-            BigDecimal cost = llmCostCalculator.calculate(modelName, usage.promptTokens(), usage.completionTokens());
+            BigDecimal cost = snapshot.prices().calculate(snapshot.model(), usage.promptTokens(), usage.completionTokens());
             LlmUsageRecordDTO dto = LlmUsageRecordDTO.builder()
                     .userId(userId)
                     .groupId(groupId)
@@ -233,7 +242,7 @@ public class QaService {
                     .latencyMs(usage.latencyMs())
                     .success(success)
                     .errorMessage(errorMessage)
-                    .modelName(modelName)
+                    .modelName(snapshot.model())
                     .build();
             llmUsageCollector.record(dto);
         } catch (Exception e) {

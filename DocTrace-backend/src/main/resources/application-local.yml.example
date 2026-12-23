@@ -19,9 +19,9 @@ elasticsearch.index-name: ${ES_INDEX_NAME:argus_rag_document_chunks}
 
 spring.ai.model.chat: openai
 spring.ai.model.embedding: openai
-spring.ai.openai.chat.api-key: ${DOCTRACE_CHAT_API_KEY}
-spring.ai.openai.chat.base-url: ${CHAT_BASE_URL}
-spring.ai.openai.chat.options.model: ${CHAT_MODEL}
+spring.ai.openai.chat.api-key: ${DOCTRACE_CHAT_API_KEY:}
+spring.ai.openai.chat.base-url: ${CHAT_BASE_URL:https://api.openai.com}
+spring.ai.openai.chat.options.model: ${CHAT_MODEL:gpt-4o-mini}
 spring.ai.openai.embedding.base-url: ${EMBEDDING_BASE_URL}
 spring.ai.openai.embedding.embeddings-path: ${EMBEDDING_PATH:/v1/embeddings}
 spring.ai.openai.embedding.api-key: ${DOCTRACE_EMBEDDING_API_KEY:${ARGUS_EMBEDDING_API_KEY:}}

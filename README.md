@@ -164,7 +164,7 @@ flowchart TB
     RAG --> PG & ES & EMB & CHAT
 ```
 
-> **数据边界**　自托管时，原文件和索引保存在你配置的存储服务中。若使用外部模型，问题、文档片段或页面图片可能发送给模型供应商。设置 `DOCUMENT_VISION_ENABLED=false` 可关闭图片解析，文本向量化和问答仍会调用相应模型。
+> **数据边界**　自托管时，原文件和索引保存在你配置的存储服务中。若使用外部模型，问题、文档片段或页面图片可能发送给模型供应商。系统管理员可在「AI 服务 → 视觉模型」关闭图片解析，文本向量化和问答仍会调用相应模型。
 
 <br/>
 
@@ -246,7 +246,7 @@ flowchart TB
 
 - **机器**：可联网的 Linux 主机或虚拟机，个人试用建议 **2 核 CPU、4 GB 内存、20 GB 可用磁盘**。
 - **环境**：提前安装并启动 [Docker Engine](https://docs.docker.com/engine/install/)，安装 [Docker Compose v2 插件](https://docs.docker.com/compose/install/linux/)，准备 Bash、curl、OpenSSL、tar、flock 等[基础工具](docs/linux-install.md#运行前)。
-- **模型**：准备对话模型和支持 **512 维** 的向量模型，按提示填写服务地址、模型名和 API Key。
+- **模型**　安装时填写支持 **512 维** 的向量服务地址、模型名和 API Key。第 2 步默认选 3，可在安装后配置对话、视觉和联网服务。
 
 **已有部署请直接看[升级与回滚](#upgrade)。** 全新安装时，在 Bash 终端运行[安装脚本](install.sh)。Caddy 托管前端页面、代理 API 并管理 HTTPS 证书。前后端、数据库、检索和存储服务均在容器中运行。
 
@@ -265,6 +265,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/
 
 首次安装时，第 7 步设置管理员账号。若按回车生成密码，请立即保存，终端只显示一次。看到「DocTrace 已就绪」后，可从首页登录管理后台。使用知识库请另行注册普通账号。
 
+**系统管理员 → AI 服务**　可调整对话模型、接口地址、API Key 和 Temperature，启用或关闭联网搜索与网页阅读，配置视觉模型和每千 Token 的输入、输出费率。新请求和新解析任务使用最新设置，历史费用保留。测试和验证保存会调用服务，可能产生费用。向量服务继续使用部署环境变量。
+
+后台覆盖配置加密保存在 PostgreSQL。妥善备份 `secrets.env` 中自动生成的 `DT_CONFIG_KEY`，恢复数据库时需使用原密钥。详见[配置优先级与恢复](docs/configuration.md#ai-服务热更新)。
+
 如果改过端口，请使用实际端口。选项 `2` 会监听所有 IPv4 网卡，仅在可信网络中使用。
 
 <a id="upgrade"></a>
@@ -273,7 +277,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BrocadeByte/DocTrace/master/
 
 **已使用 Caddy 的服务器直接执行更新，无需迁移入口或重新申请证书。** 更新时复用原域名、HTTPS 证书卷、模型配置和数据卷。请使用原安装用户，在维护窗口执行。推送 GitHub 后，服务器仍需手动更新。
 
-**第一次升级旧版**　如果原来的 `bash install.sh --help` 没有 `update`，从 GitHub 下载新版脚本，保留旧脚本供回滚使用。下面以 root 默认目录为例，普通用户请改成 `$HOME/.local/share/doctrace`，自定义安装请填原路径。
+**首次升级到支持 AI 服务配置的版本**　旧脚本即使已有 `update` 也可能拒绝新增的 Compose 变量。请使用新版源码中的脚本，或在新版发布后另存新版脚本，保留旧脚本供回滚。下面以 root 默认目录为例，普通用户请改成 `$HOME/.local/share/doctrace`，自定义安装请填原路径。
 
 ```bash
 cd /opt/doctrace || exit 1
@@ -389,6 +393,7 @@ DocTrace/
 │   │   ├── engine/                     # 存储、搜索及网页工具
 │   │   ├── qa/                         # 查询规划、混合检索与问答
 │   │   ├── assistant/                  # Agent、记忆、确认与流式生成
+│   │   ├── settings/                   # AI 服务配置、凭据加密和运行时切换
 │   │   ├── metrics/                    # 模型用量与费用统计
 │   │   └── common/                     # 公共组件
 │   ├── src/main/resources/             # 配置、提示词与 MyBatis 映射

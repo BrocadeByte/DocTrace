@@ -1,6 +1,7 @@
 package com.doctrace.rag.assistant.generation;
 
 import com.doctrace.rag.assistant.model.vo.chat.AssistantChatStreamEvent;
+import com.doctrace.rag.settings.AiRuntime;
 import reactor.core.publisher.Sinks;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -27,7 +28,12 @@ final class GenerationTask {
     }
     private AssistantChatStreamEvent terminal;
 
-    GenerationTask(GenerationContext context) { this.context = context; }
+    final AiRuntime.Snapshot models;
+
+    GenerationTask(GenerationContext context, AiRuntime.Snapshot models) {
+        this.context = context;
+        this.models = models;
+    }
 
     synchronized void append(String delta) {
         if (frozen) return;

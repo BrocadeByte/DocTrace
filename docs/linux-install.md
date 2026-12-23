@@ -7,7 +7,7 @@ Linux 单机部署使用五个容器，分别运行 Caddy、应用后端、Postg
 - 需要 Bash、已启动的 [Docker Engine](https://docs.docker.com/engine/install/)、支持 `docker compose up --wait --wait-timeout` 的 [Compose v2 插件](https://docs.docker.com/compose/install/linux/)，以及下方列出的命令和常用 Linux 基础工具。HTTPS 模式使用 [`!override`](https://docs.docker.com/reference/compose-file/merge/#replace-value)，要求 Compose 2.24.4 或更新版本。脚本不会修改宿主机防火墙、内核参数或证书信任库。
 - 个人试用建议从 **2 核 CPU、4 GB 内存、20 GB 可用磁盘** 起步。首次编译镜像、批量解析文档或与其他服务共用主机时，建议预留更多内存和磁盘空间。
 - 镜像内构建 Java 和 Vue。首次运行需要能访问镜像仓库、Maven、npm、Debian、GitHub、Go 模块代理和 IK 下载源。源码包不含这些依赖。
-- 准备对话和向量服务的 API Key。向量模型需支持 **512 维**，与 `sql/schema.sql` 一致。两个接口可以来自不同供应商。
+- 准备向量服务的 API Key。对话服务可在安装后设置。向量模型需支持 **512 维**，与 `sql/schema.sql` 一致。两个接口可以来自不同供应商。
 - HTTP 默认仅监听本机。局域网选项会通过 HTTP 绑定所有 IPv4 接口，仅在可信网络使用。云服务器公网访问请选择 HTTPS。
 
 在 Bash 中运行以下命令，检查当前用户能否访问 Docker、Compose 是否支持等待服务就绪，以及本机是否缺少工具。
@@ -40,7 +40,7 @@ root 默认使用 `/opt/doctrace`，普通用户使用 `$HOME/.local/share/doctr
 | 步骤 | 填写内容 |
 | --- | --- |
 | 访问范围 | 本机 HTTP 选 1，局域网 HTTP 选 2，公网 HTTPS 选 3，内网 HTTPS 测试选 4 |
-| 对话模型 | 选 1 填 OpenAI 兼容服务的根地址、模型名和 Key，或选 2 使用 DashScope 原生接口 |
+| 对话模型 | 默认选 3，在后台配置对话、视觉和联网服务。选 1 填 OpenAI 兼容服务的根地址、模型名和 Key，或选 2 使用 DashScope 原生接口 |
 | 向量模型 | 默认使用 DashScope 兼容接口与 text-embedding-v3，填写该服务的 Key。其他服务可调整 URL、路径和模型名 |
 | 视觉模型 | 默认关闭图片解析。可复用具备图片理解能力的对话模型，也可单独填写兼容接口 |
 | 联网搜索 | 默认关闭，选 2 后输入 You.com Key |
@@ -64,6 +64,12 @@ OpenAI 兼容对话服务默认请求 `/v1/chat/completions`。向量接口默�
 
 密钥隐藏输入，安装器不把它们写入源码或命令行。配置文件采用单引号格式，不支持单引号、反斜杠及控制字符。自定义密码至少 12 位，JWT 密钥至少 32 位，建议直接回车使用 OpenSSL 生成。供应商 API Key 无法随机生成。它们和用户提供的 API Key 会以明文保存至安装目录中的 `secrets.env`，权限 600。Docker 管理员可以读取容器环境变量。请安全备份配置，不要提交、截图或分享完整配置和日志。
 
+### 管理员配置 AI 服务
+
+选择第 2 步的选项 3 后，安装器会跳过第 4、5 步的输入。安装完成后，用系统管理员账号进入「AI 服务」，先填写对话模型和密钥，点击「验证并保存」，再按需配置联网和图片识别。测试和保存启用的服务会调用供应商。未配置对话模型时，问答和助手无法生成回答。
+
+安装和升级脚本会生成独立的 `DT_CONFIG_KEY`。请备份升级后的 `secrets.env`，不要重新生成这个值。旧版数据库与服务凭据保持不变。应用回滚会保留密钥和设置表，旧版应用仍使用原环境配置。详见[运行配置](configuration.md#ai-服务热更新)。
+
 ### 统一配置文件
 
 启动时脚本用 Docker Compose 的 `--env-file` 读取 `secrets.env`，按需传给对应服务。文件使用 `变量名='值'` 格式，无需手动 export。重复运行不会重新生成。不要用 `docker compose config` 输出完整配置。
@@ -75,7 +81,9 @@ OpenAI 兼容对话服务默认请求 `/v1/chat/completions`。向量接口默�
 | `DT_JWT` | 后端签名密钥，变更会使已签发的访问令牌失效 |
 | `DT_ADMIN_USERNAME` | 首次创建系统管理员时使用的用户名。管理员密码不写入 `secrets.env` |
 | `DT_CHAT_KEY`、`DT_DASH_KEY` | 分别用于 OpenAI 兼容和 DashScope 原生接口，只填所选接口 |
-| `DT_EMBED_KEY` | 向量服务 |
+| `DT_EMBED_KEY` | 向量服务，继续由部署环境管理 |
+| `DT_CONFIG_KEY` | 自动生成的 64 位十六进制密钥，作为 `DOCTRACE_CONFIG_KEY` 注入后端 |
+| `DT_TRUSTED_AI_ORIGINS` | 可选，内网模型来源列表，用英文逗号分隔协议、主机及端口，例如 `http://model:8000` |
 | `DT_VISION_KEY`、`DT_WEB_KEY` | 仅启用独立视觉服务或联网搜索时填写对应项 |
 
 ## 已有服务器升级
@@ -86,7 +94,7 @@ OpenAI 兼容对话服务默认请求 `/v1/chat/completions`。向量接口默�
 
 ### 第一次升级旧安装
 
-旧版安装目录里的脚本还不认识 `update`。从新版源码根目录执行 `bash install.sh update`，或者在新版已发布到 GitHub 的 `master` 后，在服务器上下载并核对脚本。以下示例使用 root 默认目录。普通用户默认目录为 `$HOME/.local/share/doctrace`，自定义部署请换成原路径。
+第一次升级到支持 AI 服务配置的版本时，旧版脚本即使支持 `update` 也会拒绝新增的 Compose 变量，请保留旧脚本并单独使用新版脚本。从新版源码根目录执行 `bash install.sh update`，或者在新版已发布到 GitHub 的 `master` 后，在服务器上下载并核对脚本。以下示例使用 root 默认目录。普通用户默认目录为 `$HOME/.local/share/doctrace`，自定义部署请换成原路径。
 
 ```bash
 export DOCTRACE_HOME=/opt/doctrace
@@ -111,7 +119,7 @@ bash install.sh status
 ```
 
 - `version` 显示交付文件内容摘要的前 12 位，旧版可能没有记录。安装目录的 `update` 下载 GitHub master，源码根目录的 `update` 使用该份源码。版本相同会跳过构建。
-- `update` 检查 Compose、表结构文件和必要的数据库字段。在 `release-*` 目录备份旧源码、脚本、配置和 PostgreSQL 数据，同时给运行中的应用镜像保留本地标签。升级不会自动修改表结构。若提示结构变化或配置不兼容，请先检查版本迁移说明，保留原部署。
+- `update` 检查 Compose、表结构文件和必要的数据库字段。在 `release-*` 目录备份旧源码、脚本、配置和 PostgreSQL 数据，同时给运行中的应用镜像保留本地标签。首次启用后台配置时，后端自动创建两张独立的 AI 配置与审计表，原业务表保持不变。若提示结构变化或配置不兼容，请先检查版本迁移说明，保留原部署。
 - 构建期间原服务可用。切换前后端时有短暂停机，脚本会检查服务健康状态、首页和未登录 API。切换失败会尝试恢复原应用。升级成功后可选择补建管理员，非交互环境请稍后手动执行 `bash install.sh init-admin`。
 - 升级后若业务验证失败，执行 `bash install.sh rollback`。该命令恢复上一次切换前的应用、镜像和管理脚本，继续使用当前配置和数据，不会导入旧数据库或删除升级后上传的文件。回滚到没有升级命令的旧版后，请重新使用新版脚本升级。
 - `previous-release` 记录上一次切换的备份目录。验证完成前请保留该目录和本地镜像，避免运行镜像清理命令。每次切换都需要足够的磁盘空间保存备份。
@@ -205,7 +213,7 @@ bash install.sh start
 bash install.sh restart
 ```
 
-- `logs` 持续跟踪日志，按 Ctrl+C 退出。`stop` 保留数据卷。需要更换模型时，编辑 `secrets.env` 后运行 `bash install.sh start`，Compose 会按配置差异重建相关容器。不要随意修改数据库或存储密码。
+- `logs` 持续跟踪日志，按 Ctrl+C 退出。`stop` 保留数据卷。对话、联网和视觉可在后台更新。更改向量服务或其他部署变量时，编辑 `secrets.env` 后运行 `bash install.sh start`，Compose 会按配置差异重建相关容器。不要随意修改数据库或存储密码。
 - 重复安装复用保存的源码、配置和数据，不会自动拉取最新版。使用 `doctrace` 作为项目名，三个命名卷分别保存数据库、索引和原文件。首次初始化仅对空数据库卷导入 SQL。不要对有数据的部署执行 `down -v`。
 - 安装器会验证首页和未登录时的 API 响应，不会主动调用付费模型。打开首页注册普通账号，建组后上传小型 Markdown 文档，等到「就绪」再提问并核对引用。没有默认管理员密码。
 - 若搜索服务失败，检查 IK 下载日志和 `sysctl vm.max_map_count`。若页面能打开但上传失败，检查向量地址、Key、模型维度及存储服务。若问答失败，请核对对话服务的基础地址和模型名。

@@ -14,11 +14,7 @@ class WebToolsTest {
     private final WebSearchProperties settings = new WebSearchProperties();
 
     private WebTools tools() {
-        settings.setEnabled(true);
-        settings.setProvider("test");
-        when(provider.provider()).thenReturn("test");
-        when(provider.available()).thenReturn(true);
-        return new WebSearchService(settings, List.of(provider)).newRound("搜索", s -> {});
+        return new WebSearchService(settings, () -> provider).newRound("搜索", s -> {});
     }
 
     private Page page(String path) {

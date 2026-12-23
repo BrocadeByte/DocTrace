@@ -1,53 +1,28 @@
 package com.doctrace.rag.metrics.cost;
 
-import org.springframework.stereotype.Component;
-
+import com.doctrace.rag.settings.AiSettings.Rate;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
-@Component
+/** 人民币 / 千 Token。每次发布生成新的只读费率表。 */
 public class LlmCostCalculatorImpl implements LlmCostCalculator {
+    private final Map<String, Rate> pricing;
 
-    /**
-     * 模型费率配置：每千 token 的费用（元）
-     * key: modelName, value: [inputPricePerKToken, outputPricePerKToken]
-     */
-    private final Map<String, BigDecimal[]> modelPricing = new ConcurrentHashMap<>();
-
-    // 每千 token 默认费率
-    private static final BigDecimal DEFAULT_INPUT_PRICE = new BigDecimal("0.0008");
-    private static final BigDecimal DEFAULT_OUTPUT_PRICE = new BigDecimal("0.002");
-    private static final BigDecimal THOUSAND = new BigDecimal("1000");
-
-    public LlmCostCalculatorImpl() {
-        // 初始化默认费率（可后续通过配置文件或数据库加载）
-        modelPricing.put("qwen-plus", new BigDecimal[]{
-                new BigDecimal("0.0008"), new BigDecimal("0.002")
-        });
-        modelPricing.put("qwen-turbo", new BigDecimal[]{
-                new BigDecimal("0.0003"), new BigDecimal("0.0006")
-        });
-        modelPricing.put("qwen-max", new BigDecimal[]{
-                new BigDecimal("0.002"), new BigDecimal("0.006")
-        });
+    public LlmCostCalculatorImpl(List<Rate> rates) {
+        pricing = rates.stream().collect(Collectors.toUnmodifiableMap(Rate::model, Function.identity()));
     }
 
     @Override
     public BigDecimal calculate(String modelName, int promptTokens, int completionTokens) {
-        BigDecimal[] pricing = modelPricing.getOrDefault(
-                modelName, new BigDecimal[]{DEFAULT_INPUT_PRICE, DEFAULT_OUTPUT_PRICE}
-        );
+        var rate = pricing.getOrDefault(modelName, pricing.get("*"));
+        return charge(rate.input(), promptTokens).add(charge(rate.output(), completionTokens));
+    }
 
-        BigDecimal inputCost = pricing[0]
-                .multiply(BigDecimal.valueOf(promptTokens))
-                .divide(THOUSAND, 6, RoundingMode.HALF_UP);
-
-        BigDecimal outputCost = pricing[1]
-                .multiply(BigDecimal.valueOf(completionTokens))
-                .divide(THOUSAND, 6, RoundingMode.HALF_UP);
-
-        return inputCost.add(outputCost);
+    private BigDecimal charge(BigDecimal price, int count) {
+        return price.multiply(BigDecimal.valueOf(count)).movePointLeft(3).setScale(6, RoundingMode.HALF_UP);
     }
 }
