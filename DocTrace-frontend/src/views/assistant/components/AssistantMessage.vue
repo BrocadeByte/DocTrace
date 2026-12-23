@@ -200,13 +200,14 @@ function pad(n: number): string {
       </div>
     </template>
     <template v-if="!message.streaming && !message.failed && (message.citations?.length || sources.length)" #sources>
-      <div v-if="sources.length" class="web-refs">
-        <strong>网页来源 · {{ sources.length }}</strong>
-        <a v-for="source in sources" :key="source.sourceId" :href="source.url" target="_blank"
-          rel="noopener noreferrer" :title="source.url">
-          <b>[{{ source.sourceId }}]</b> {{ source.title }} <small>{{ source.domain }} ↗</small>
-        </a>
-      </div>
+      <ChatSources v-if="sources.length" web :count="sources.length">
+        <div class="web-refs">
+          <a v-for="source in sources" :key="source.sourceId" :href="source.url" target="_blank"
+            rel="noopener noreferrer" :title="source.url">
+            <b>[{{ source.sourceId }}]</b> {{ source.title }} <small>{{ source.domain }} ↗</small>
+          </a>
+        </div>
+      </ChatSources>
       <ChatSources v-if="message.citations?.length" :count="message.citations.length">
         <AssistantCitationBar :citations="message.citations" @inspect="c => emit('inspect-citation', c)" />
       </ChatSources>
