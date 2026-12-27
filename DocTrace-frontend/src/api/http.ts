@@ -49,6 +49,31 @@ const http = axios.create({
   withCredentials: true,
 })
 
+// 仅建立 SSE 连接时参与统一的 401 处理。流开始后由各页面消费，不重发问题。
+export async function openEventStream(url: string, accessToken: string, payload: unknown, signal?: AbortSignal) {
+  try {
+    const { data } = await http.request<ReadableStream<Uint8Array>>({
+      url,
+      method: payload === undefined ? 'GET' : 'POST',
+      data: payload,
+      headers: { Authorization: `Bearer ${accessToken}` },
+      adapter: 'fetch',
+      responseType: 'stream',
+      timeout: 0,
+      signal,
+    })
+    return data.getReader()
+  } catch (error) {
+    if (axios.isAxiosError(error) && error.response?.data instanceof ReadableStream) {
+      const text = await new Response(error.response.data).text()
+      let message = text
+      try { message = JSON.parse(text)?.message || text } catch { /* 纯文本错误 */ }
+      throw new Error(message || '流式请求失败')
+    }
+    throw error
+  }
+}
+
 // ─────────────────────────────────────────────
 // 工具函数
 // ─────────────────────────────────────────────

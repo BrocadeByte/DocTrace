@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 /**
  * JWT 认证过滤器。
@@ -68,8 +69,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             writeUnauthorized(response, "access token 非法或已过期");
             return;
         }
+        JwtAccessTokenService.AccessTokenClaims claims;
         try {
-            JwtAccessTokenService.AccessTokenClaims claims = jwtAccessTokenService.parse(accessToken);
+            claims = jwtAccessTokenService.parse(accessToken);
+        } catch (BusinessException exception) {
+            log.debug("JWT 认证失败: {} path={}", exception.getMessage(), request.getRequestURI());
+            writeUnauthorized(response, exception.getMessage());
+            return;
+        }
+        // 只把令牌校验失败视作 401，避免客户端重复提交已执行过的业务请求。
+        try {
             log.debug("JWT 认证成功: userId={}, path={}", claims.userId(), request.getRequestURI());
             UserContext.set(new AuthenticatedUser(
                     claims.userId(),
@@ -79,9 +88,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     claims.mustChangePassword()
             ));
             filterChain.doFilter(request, response);
-        } catch (BusinessException exception) {
-            log.debug("JWT 认证失败: {} path={}", exception.getMessage(), request.getRequestURI());
-            writeUnauthorized(response, exception.getMessage());
         } finally {
             UserContext.clear();
         }
@@ -100,6 +106,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private void writeUnauthorized(HttpServletResponse response, String message) throws IOException {
         response.setStatus(HttpStatus.UNAUTHORIZED.value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         objectMapper.writeValue(response.getWriter(), new ApiResponse<>(false, null, message));
     }
 

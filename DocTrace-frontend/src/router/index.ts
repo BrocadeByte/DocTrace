@@ -100,12 +100,12 @@ router.afterEach((to) => {
 })
 
 // 全局认证守卫
-router.beforeEach(async (to, _from, next) => {
+router.beforeEach(async (to, from, next) => {
   const authStore = useAuthStore()
   const isPublic = to.path === '/' || to.path === '/login' || to.name === 'not-found'
 
-  // 尝试恢复会话（内部有去重，不会重复请求）
-  await authStore.bootstrap()
+  // 续期失败主动返回登录页时，不再用同一份 Cookie 触发第二次续期。
+  if (!(to.path === '/login' && from.path.startsWith('/app/'))) await authStore.bootstrap()
 
   // 已登录用户访问公开页面 → 跳转到工作区首页
   if (authStore.isAuthenticated && isPublic) {

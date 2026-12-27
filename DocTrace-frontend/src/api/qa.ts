@@ -1,4 +1,4 @@
-import http, { type ApiResponse } from './http'
+import http, { openEventStream, type ApiResponse } from './http'
 
 // ─────────────────────────────────────────────
 // 类型定义
@@ -242,23 +242,7 @@ export async function streamAskQuestion(
   accessToken: string,
   handlers: QaStreamHandlers,
 ): Promise<void> {
-  const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '/api').replace(/\/$/, '')
-  const response = await fetch(`${baseUrl}/qa/stream-ask`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify(payload),
-    signal: handlers.signal,
-  })
-
-  if (!response.ok || response.body == null) {
-    const message = await response.text().catch(() => '流式问答请求失败')
-    throw new Error(message || '流式问答请求失败')
-  }
-
-  const reader = response.body.getReader()
+  const reader = await openEventStream('/qa/stream-ask', accessToken, payload, handlers.signal)
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
 

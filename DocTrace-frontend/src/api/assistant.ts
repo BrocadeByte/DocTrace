@@ -1,4 +1,4 @@
-import http, { type ApiResponse } from './http'
+import http, { openEventStream, type ApiResponse } from './http'
 import type {
   AssistantChatPayload,
   AssistantChatResult,
@@ -166,25 +166,11 @@ export async function streamAssistantMessage(
     signal?: AbortSignal
   },
 ): Promise<void> {
-  const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '/api').replace(/\/$/, '')
   const endpoint = 'subscribe' in payload ? 'streams/' + encodeURIComponent(payload.subscribe)
     : 'runId' in payload ? 'resume' : 'stream'
-  const response = await fetch(`${baseUrl}/assistant/chat/${endpoint}`, {
-    method: 'subscribe' in payload ? 'GET' : 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: 'subscribe' in payload ? undefined : JSON.stringify(payload),
-    signal: handlers.signal,
-  })
-
-  if (!response.ok || response.body == null) {
-    const message = (await response.json().catch(() => null))?.message
-    throw new Error(message || '发送流式消息失败')
-  }
-
-  const reader = response.body.getReader()
+  const reader = await openEventStream(
+    `/assistant/chat/${endpoint}`, accessToken, 'subscribe' in payload ? undefined : payload, handlers.signal,
+  )
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
 

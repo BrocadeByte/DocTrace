@@ -1,4 +1,6 @@
 import { defineStore } from 'pinia'
+import axios, { type InternalAxiosRequestConfig } from 'axios'
+import { useAppStore } from './app'
 import {
   changePassword as changePasswordRequest,
   fetchCurrentUser,
@@ -18,6 +20,7 @@ const LOGIN_PATH = '/login'
 const BUSINESS_PATH_PREFIXES = ['/app/groups', '/app/documents', '/app/qa', '/app/assistant']
 
 interface AuthState {
+  sessionVersion: number
   accessToken: string | null
   currentUser: CurrentUserProfile | null
   isBootstrapping: boolean
@@ -28,6 +31,7 @@ let bootstrapTask: Promise<CurrentUserProfile | null> | null = null
 
 export const useAuthStore = defineStore('auth', {
   state: (): AuthState => ({
+    sessionVersion: 0,
     accessToken: null,
     currentUser: null,
     isBootstrapping: false,
@@ -65,7 +69,14 @@ export const useAuthStore = defineStore('auth', {
       }
     },
     async refresh(): Promise<CurrentUserProfile> {
+      const version = this.sessionVersion
+      const user = this.currentUser
       const session = await refreshSession()
+      // 其他标签页可能已切换账号，不能用新身份重放原请求。
+      if (version !== this.sessionVersion || (user && (user.userId !== session.currentUser.userId ||
+          user.systemRole !== session.currentUser.systemRole))) {
+        throw new Error('登录身份已变更，请重新登录')
+      }
       this.setSession(session.accessToken, session.currentUser)
       return session.currentUser
     },
@@ -76,6 +87,7 @@ export const useAuthStore = defineStore('auth', {
           loginId: payload.loginId.trim(),
           password: payload.password,
         })
+        this.sessionVersion++
         this.setSession(session.accessToken, session.currentUser)
         return session.currentUser
       } finally {
@@ -117,9 +129,11 @@ export const useAuthStore = defineStore('auth', {
       return resolveRoleRedirect(this.currentUser, requestedPath)
     },
     clearSession() {
+      this.sessionVersion++
       this.accessToken = null
       this.currentUser = null
       applyAuthorizationHeader(null)
+      useAppStore().resetGroupContext()
     },
     setSession(accessToken: string, currentUser: CurrentUserProfile) {
       this.accessToken = accessToken
@@ -150,6 +164,47 @@ export const useAuthStore = defineStore('auth', {
     },
   },
 })
+
+type SessionRequest = InternalAxiosRequestConfig & { sessionVersion?: number; retried?: boolean }
+
+export function installSessionRecovery(onExpired: () => void) {
+  const auth = useAuthStore()
+  let refreshing: Promise<CurrentUserProfile> | undefined
+
+  http.interceptors.request.use((config: SessionRequest) => {
+    config.sessionVersion = auth.sessionVersion
+    return config
+  }, undefined, { synchronous: true })
+
+  http.interceptors.response.use(undefined, async (error: unknown) => {
+    if (!axios.isAxiosError(error) || error.response?.status !== 401) throw error
+    const config: SessionRequest | undefined = error.config
+    if (!config || !auth.accessToken || config.sessionVersion !== auth.sessionVersion ||
+        !config.headers.Authorization || auth.isBootstrapping ||
+        (config.url?.startsWith('/auth/') && config.url !== '/auth/me')) throw error
+
+    const current = config.headers.Authorization === `Bearer ${auth.accessToken}`
+    if (config.retried && !current) throw error
+    try {
+      if (config.retried) throw error
+      // 延迟返回的 401 直接复用已经更新的令牌，避免重复轮换 Cookie。
+      if (current) {
+        refreshing ??= auth.refresh().finally(() => { refreshing = undefined })
+        await refreshing
+      }
+    } catch (failure) {
+      if (config.sessionVersion === auth.sessionVersion) {
+        auth.clearSession()
+        onExpired()
+      }
+      throw failure
+    }
+    if (config.sessionVersion !== auth.sessionVersion || !auth.accessToken) throw error
+    config.retried = true
+    config.headers.Authorization = `Bearer ${auth.accessToken}`
+    return http.request(config)
+  })
+}
 
 export function resolveAuthorizedPath(
   user: CurrentUserProfile | null,
