@@ -9,7 +9,8 @@ RUN mvn -B -ntp -Dmaven.test.skip=true package
 RUN set -eu; \
     jar tf target/DocTrace-backend-*.jar > /tmp/jar-entries; \
     cd src/main/resources; \
-    test -s prompts/assistant/session-memory-update.st; \
+    test -s mappers/assistant/AssistantSessionContextMapper.xml; \
+    test -s prompts/qa/system.st; \
     find prompts mappers -type f -print > /tmp/required-resources; \
     printf '%s\n' logback-spring.xml application.yml application-dev.yml >> /tmp/required-resources; \
     while IFS= read -r path; do \

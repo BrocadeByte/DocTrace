@@ -34,72 +34,24 @@
         where session_id = #{sessionId}
     </select>
 
-    <insert id="upsert" parameterType="com.doctrace.rag.assistant.model.entity.AssistantSessionContextEntity">
-        insert into assistant_session_contexts (
-            session_id,
-            session_memory,
-            compact_summary,
-            session_memory_base_message_id,
-            session_memory_range_end_message_id,
-            compact_summary_base_message_id,
-            compact_summary_range_end_message_id,
-            summary_text,
-            source_message_id,
-            context_version,
-            updated_at
-        ) values (
-            #{sessionId},
-            #{sessionMemory},
-            #{compactSummary},
-            #{sessionMemoryBaseMessageId},
-            #{sessionMemoryRangeEndMessageId},
-            #{compactSummaryBaseMessageId},
-            #{compactSummaryRangeEndMessageId},
-            #{summaryText},
-            #{sourceMessageId},
-            coalesce(#{contextVersion}, 0),
-            #{updatedAt}
-        )
-        on conflict (session_id) do update
-        set session_memory = excluded.session_memory,
-            compact_summary = coalesce(excluded.compact_summary, assistant_session_contexts.compact_summary),
-            session_memory_base_message_id = coalesce(
-                excluded.session_memory_base_message_id,
-                assistant_session_contexts.session_memory_base_message_id
-            ),
-            session_memory_range_end_message_id = coalesce(
-                excluded.session_memory_range_end_message_id,
-                assistant_session_contexts.session_memory_range_end_message_id
-            ),
-            compact_summary_base_message_id = coalesce(
-                excluded.compact_summary_base_message_id,
-                assistant_session_contexts.compact_summary_base_message_id
-            ),
-            compact_summary_range_end_message_id = coalesce(
-                excluded.compact_summary_range_end_message_id,
-                assistant_session_contexts.compact_summary_range_end_message_id
-            ),
-            summary_text = coalesce(excluded.summary_text, assistant_session_contexts.summary_text),
-            source_message_id = coalesce(
-                excluded.source_message_id,
-                assistant_session_contexts.source_message_id
-            ),
-            context_version = coalesce(excluded.context_version, assistant_session_contexts.context_version),
-            updated_at = excluded.updated_at
+    <!-- 摘要与游标同时提交。并发首次写入也必须检测冲突。 -->
+    <insert id="insertCheckpoint">
+        insert into assistant_session_contexts
+          (session_id, compact_summary, compact_summary_base_message_id,
+           compact_summary_range_end_message_id, context_version, updated_at)
+        values (#{sessionId}, #{compactSummary}, #{compactSummaryBaseMessageId},
+                #{compactSummaryRangeEndMessageId}, #{contextVersion}, now())
+        on conflict (session_id) do nothing
     </insert>
 
-    <update id="updateShortTermMemoryWithVersion">
+    <update id="updateCheckpoint">
         update assistant_session_contexts
-        set session_memory = #{context.sessionMemory},
-            compact_summary = #{context.compactSummary},
-            session_memory_base_message_id = #{context.sessionMemoryBaseMessageId},
-            session_memory_range_end_message_id = #{context.sessionMemoryRangeEndMessageId},
+        set compact_summary = #{context.compactSummary},
             compact_summary_base_message_id = #{context.compactSummaryBaseMessageId},
             compact_summary_range_end_message_id = #{context.compactSummaryRangeEndMessageId},
-            context_version = #{context.contextVersion},
-            updated_at = #{context.updatedAt}
-        where session_id = #{context.sessionId}
-          and context_version = #{expectedVersion}
+            context_version = context_version + 1,
+            updated_at = now()
+        where session_id = #{context.sessionId} and context_version = #{expectedVersion}
     </update>
 
     <delete id="deleteBySessionId">

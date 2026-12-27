@@ -26,17 +26,9 @@ public interface AssistantSessionContextMapper {
      * @param assistantSessionContextEntity 会话上下文实体，不能为 null
      * @return 受影响的行数
      */
-    int upsert(AssistantSessionContextEntity assistantSessionContextEntity);
+    int insertCheckpoint(AssistantSessionContextEntity context);
 
-    /**
-     * 乐观锁方式更新短期记忆内容
-     * <p>仅在数据库中的 contextVersion 与传入的 expectedVersion 一致时才执行更新，用于防止并发覆盖</p>
-     *
-     * @param assistantSessionContextEntity 会话上下文实体，包含需要更新的字段
-     * @param expectedVersion               预期的当前版本号，用于乐观锁判断
-     * @return 受影响的行数，若版本不匹配则返回 0
-     */
-    int updateShortTermMemoryWithVersion(
+    int updateCheckpoint(
             @Param("context") AssistantSessionContextEntity assistantSessionContextEntity,
             @Param("expectedVersion") Long expectedVersion
     );

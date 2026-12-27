@@ -27,6 +27,11 @@ public class AiSettingsController {
         return ApiResponse.success(runtime.change(section, input, users.requireSystemAdmin().userId(), Action.TEST));
     }
 
+    @PutMapping("/CONTEXT")
+    public ApiResponse<Response> saveContext(@RequestBody ContextRequest input) {
+        return ApiResponse.success(runtime.saveContext(input, users.requireSystemAdmin().userId()));
+    }
+
     @PutMapping("/{section}")
     public ApiResponse<Response> save(@PathVariable Section section, @RequestBody Request input) {
         return ApiResponse.success(runtime.change(section, input, users.requireSystemAdmin().userId(), Action.SAVE));

@@ -57,6 +57,130 @@
         </if>
     </select>
 
+    <!-- 明细与请求分开聚合，防止多步对话重复累计压缩次数或用户延迟。 -->
+    <select id="selectModelStats" resultType="com.doctrace.rag.metrics.model.vo.ModelStats">
+        WITH requests AS (
+            SELECT d.*, r.total_tokens, r.is_estimated
+            FROM llm_usage_records r LEFT JOIN llm_usage_details d ON d.record_id = r.id
+            WHERE r.created_at >= #{startTime}
+        ), totals AS (
+            SELECT count(*) AS requests, count(*) - count(record_id) AS legacyRequests,
+                   coalesce(sum(total_tokens) FILTER (WHERE is_estimated), 0) AS estimatedTokens,
+                   round(avg(first_reply_us) / 1000, 2) AS firstReplyMs,
+                   coalesce(sum(compactions),0) AS compactions,
+                   coalesce(sum(before_tokens),0) AS beforeTokens, coalesce(sum(after_tokens),0) AS afterTokens
+            FROM requests
+        ), stats AS (
+            SELECT count(*) AS calls, count(*) - count(total) AS missingUsage,
+                   count(*) FILTER (WHERE kind='SUMMARY') AS summaryCalls,
+                   count(*) FILTER (WHERE kind='TOOL') AS toolCalls,
+                   round(100.0 * count(*) FILTER (WHERE status='OK') / nullif(count(*), 0), 2) AS successRate,
+                   coalesce(sum(input),0) AS inputTokens, coalesce(sum(output),0) AS outputTokens,
+                   coalesce(sum(total),0) AS totalTokens, sum(reasoning) AS reasoningTokens,
+                   sum(cached) AS cachedTokens, sum(input) FILTER (WHERE cached IS NOT NULL) AS cacheInputTokens,
+                   round(100.0 * sum(cached) / nullif(sum(input) FILTER (WHERE cached IS NOT NULL),0),2) AS cacheRate,
+                   count("firstUs") AS timedCalls, count("generationUs") AS speedSamples,
+                   round(avg("firstUs") / 1000,2) AS firstTokenMs,
+                   round((percentile_cont(0.95) WITHIN GROUP (ORDER BY "firstUs"))::numeric / 1000,2) AS p95FirstTokenMs,
+                   round(avg("textUs") / 1000,2) AS firstTextMs,
+                   round(avg("durationUs") / 1000,2) AS durationMs,
+                   round((percentile_cont(0.95) WITHIN GROUP (ORDER BY "durationUs"))::numeric / 1000,2) AS p95DurationMs,
+                   round(1000000.0 * sum(output) FILTER (WHERE "generationUs" > 0) / nullif(sum("generationUs"),0),2) AS tokensPerSecond
+            FROM requests r CROSS JOIN LATERAL jsonb_to_recordset(r.calls) AS c(
+                kind text, status text, input int, output int, total int, cached int, reasoning int,
+                "durationUs" bigint, "firstUs" bigint, "textUs" bigint, "generationUs" bigint)
+        )
+        SELECT * FROM totals CROSS JOIN stats
+    </select>
+
+    <select id="selectRecentCalls" resultType="com.doctrace.rag.metrics.model.vo.ModelStats$Recent">
+        WITH recent AS (
+            SELECT r.id, r.created_at, r.module, d.calls FROM llm_usage_records r
+            JOIN llm_usage_details d ON d.record_id = r.id
+            WHERE r.created_at >= #{startTime} AND jsonb_array_length(d.calls) > 0
+            ORDER BY r.created_at DESC, r.id DESC LIMIT 20
+        )
+        SELECT id AS requestId, to_char(created_at,'MM-DD HH24:MI:SS') AS createdAt, module,
+               c->>'model' AS model, c->>'kind' AS kind, c->>'status' AS status, c->>'finishReason' AS finishReason,
+               (c->>'input')::int AS inputTokens, (c->>'output')::int AS outputTokens,
+               (c->>'cached')::int AS cachedTokens, (c->>'reasoning')::int AS reasoningTokens,
+               round((c->>'firstUs')::numeric / 1000,2) AS firstTokenMs,
+               round((c->>'textUs')::numeric / 1000,2) AS firstTextMs,
+               round((c->>'durationUs')::numeric / 1000,2) AS durationMs,
+               round(1000000.0 * (c->>'output')::int / nullif((c->>'generationUs')::bigint,0),2) AS tokensPerSecond,
+               (c->>'cost')::numeric AS cost
+        FROM recent CROSS JOIN LATERAL jsonb_array_elements(calls) WITH ORDINALITY AS items(c, seq)
+        ORDER BY created_at DESC, id DESC, seq DESC LIMIT 20
+    </select>
+
+    <!-- 分页与汇总共用条件。保留无明细的请求，但不把它当作一次模型调用。 -->
+    <sql id="filteredCalls">
+        FROM llm_usage_records r
+        LEFT JOIN users u ON u.id = r.user_id
+        LEFT JOIN llm_usage_details d ON d.record_id = r.id
+        LEFT JOIN LATERAL jsonb_array_elements(d.calls) WITH ORDINALITY AS items(c, seq) ON true
+        <choose>
+            <when test="q == null">
+                WHERE r.id = #{requestId}
+            </when>
+            <otherwise>
+                WHERE r.created_at >= #{q.start} AND r.created_at &lt; #{q.end}
+                <if test="q.requestId != null">AND r.id = #{q.requestId}</if>
+                <if test="q.userId != null">AND r.user_id = #{q.userId}</if>
+                <if test="q.keyword != null and q.keyword != ''">
+                    AND (strpos(lower(u.username), lower(#{q.keyword})) > 0
+                      OR strpos(lower(u.display_name), lower(#{q.keyword})) > 0
+                      OR strpos(lower(u.user_code), lower(#{q.keyword})) > 0
+                      OR strpos(lower(u.email), lower(#{q.keyword})) > 0)
+                </if>
+                <if test="q.module != null">AND r.module = #{q.module}</if>
+                <if test="q.model != null">AND coalesce(c->>'model',r.model_name) = #{q.model}</if>
+                <if test="q.kind != null">AND c->>'kind' = #{q.kind}</if>
+                <if test="q.status != null">AND c->>'status' = #{q.status}</if>
+            </otherwise>
+        </choose>
+    </sql>
+
+    <select id="summarizeCalls" resultType="com.doctrace.rag.metrics.model.vo.CallLogVO$Summary">
+        SELECT count(*) AS rows, count(DISTINCT r.id) AS requests, count(seq) AS calls,
+               count(seq) FILTER (WHERE c->>'total' IS NULL) AS missingUsage,
+               coalesce(sum(CASE WHEN seq IS NULL THEN r.total_tokens ELSE (c->>'total')::int END),0) AS tokens,
+               coalesce(sum(CASE WHEN seq IS NULL THEN r.cost_amount ELSE (c->>'cost')::numeric END),0) AS cost
+        <include refid="filteredCalls"/>
+    </select>
+
+    <select id="selectCalls" resultType="com.doctrace.rag.metrics.model.vo.CallLogVO">
+        SELECT r.id AS requestId, to_char(r.created_at,'YYYY-MM-DD HH24:MI:SS') AS createdAt, r.module,
+               r.user_id AS userId, u.user_code AS userCode, u.username, u.display_name AS displayName,
+               (SELECT g.group_name FROM groups g WHERE g.id = r.group_id) AS groupName,
+               r.session_id AS sessionId, r.success AS requestSuccess, r.is_estimated AS estimated,
+               r.total_tokens AS requestTokens, r.cost_amount AS requestCost, seq AS sequence,
+               coalesce(c->>'model', r.model_name) AS model, c->>'kind' AS kind, c->>'status' AS status,
+               c->>'finishReason' AS finishReason,
+               CASE WHEN seq IS NULL THEN r.prompt_tokens ELSE (c->>'input')::int END AS inputTokens,
+               CASE WHEN seq IS NULL THEN r.completion_tokens ELSE (c->>'output')::int END AS outputTokens,
+               CASE WHEN seq IS NULL THEN r.total_tokens ELSE (c->>'total')::int END AS totalTokens,
+               (c->>'cached')::int AS cachedTokens, (c->>'reasoning')::int AS reasoningTokens,
+               round((c->>'firstUs')::numeric / 1000,2) AS firstTokenMs,
+               round((c->>'textUs')::numeric / 1000,2) AS firstTextMs,
+               CASE WHEN seq IS NULL THEN r.latency_ms ELSE round((c->>'durationUs')::numeric / 1000,2) END AS durationMs,
+               round(1000000.0 * (c->>'output')::int / nullif((c->>'generationUs')::bigint,0),2) AS tokensPerSecond,
+               CASE WHEN seq IS NULL THEN r.cost_amount ELSE (c->>'cost')::numeric END AS cost
+        <include refid="filteredCalls"/>
+        <choose>
+            <when test="q == null">ORDER BY seq</when>
+            <otherwise>ORDER BY r.created_at DESC, r.id DESC, seq DESC LIMIT #{q.size} OFFSET #{q.offset}</otherwise>
+        </choose>
+    </select>
+
+    <select id="selectCallModels" resultType="string">
+        SELECT DISTINCT coalesce(c->>'model',r.model_name) AS model
+        FROM llm_usage_records r LEFT JOIN llm_usage_details d ON d.record_id = r.id
+        LEFT JOIN LATERAL jsonb_array_elements(d.calls) AS items(c) ON true
+        WHERE coalesce(c->>'model',r.model_name,'') != ''
+        ORDER BY model
+    </select>
+
     <!-- 每日趋势统计 -->
     <select id="selectDailyTrend" resultType="com.doctrace.rag.metrics.model.vo.MetricsOverviewVO$DailyStats">
         SELECT
@@ -75,18 +199,24 @@
 
     <!-- 用户使用量排行 -->
     <select id="selectUserRank" resultType="com.doctrace.rag.metrics.model.vo.UsageRankItemVO">
-        SELECT
-            r.user_id AS id,
-            u.display_name AS name,
-            COUNT(*) AS totalRequests,
-            COALESCE(SUM(r.total_tokens), 0) AS totalTokens,
-            COALESCE(SUM(r.cost_amount), 0) AS totalCost
-        FROM llm_usage_records r
-        LEFT JOIN users u ON u.id = r.user_id
-        WHERE r.created_at >= #{startTime}
-        GROUP BY r.user_id, u.display_name
-        ORDER BY totalTokens DESC
-        LIMIT #{limit}
+        <!-- 先按请求计算前 N 名，再为这些用户统计调用。单次多步请求只累计一次。 -->
+        WITH ranking AS (
+            SELECT user_id, count(*) AS requests, sum(total_tokens) AS tokens, coalesce(sum(cost_amount),0) AS cost
+            FROM llm_usage_records WHERE created_at >= #{startTime}
+            GROUP BY user_id ORDER BY tokens DESC, user_id LIMIT #{limit}
+        )
+        SELECT top_users.user_id AS id, coalesce(u.display_name,'已删除用户') AS name, u.user_code AS userCode,
+               top_users.requests AS totalRequests, top_users.tokens AS totalTokens, top_users.cost AS totalCost,
+               stats.calls, stats.cacheRate
+        FROM ranking top_users LEFT JOIN users u ON u.id = top_users.user_id
+        CROSS JOIN LATERAL (
+            SELECT count(*) AS calls,
+                   round(100.0 * sum(c.cached) / nullif(sum(c.input) FILTER (WHERE c.cached IS NOT NULL),0),2) AS cacheRate
+            FROM llm_usage_records r JOIN llm_usage_details d ON d.record_id = r.id
+            CROSS JOIN LATERAL jsonb_to_recordset(d.calls) AS c(input int, cached int)
+            WHERE r.user_id = top_users.user_id AND r.created_at >= #{startTime}
+        ) stats
+        ORDER BY top_users.tokens DESC, top_users.user_id
     </select>
 
     <!-- 群组使用量排行 -->

@@ -34,7 +34,7 @@ function tagClass(fileName: string): string {
 
 <template>
   <ol class="citebar">
-    <li v-for="(c, idx) in citations" :key="`${c.documentId ?? 'x'}-${c.chunkId ?? idx}`">
+    <li v-for="(c, idx) in citations" :key="`${c.documentId ?? 'x'}-${c.chunkId ?? 'x'}-${idx}`">
       <button
         class="citebar__chip"
         type="button"

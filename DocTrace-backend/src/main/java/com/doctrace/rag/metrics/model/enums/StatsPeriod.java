@@ -35,6 +35,6 @@ public enum StatsPeriod {
         if (this == TODAY) {
             return LocalDate.now().atStartOfDay();
         }
-        return LocalDate.now().minusDays(days).atStartOfDay();
+        return LocalDate.now().minusDays(days - 1L).atStartOfDay();
     }
 }

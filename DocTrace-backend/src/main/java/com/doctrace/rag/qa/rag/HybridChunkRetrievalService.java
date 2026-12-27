@@ -395,7 +395,9 @@ public class HybridChunkRetrievalService {
         metadata.put("vectorScore", cluster.vectorScore());
         metadata.put("keywordScore", cluster.keywordScore());
         metadata.put("hybridScore", cluster.rankingScore());
-        String evidenceText = buildEvidenceWindow(row, cluster, chunkWindowCache);
+        var spans = new ArrayList<SourceSpan>();
+        String evidenceText = buildEvidenceWindow(row, cluster, chunkWindowCache, spans);
+        metadata.put("sourceSpans", List.copyOf(spans));
         if (!StringUtils.hasText(evidenceText)) {
             return null;
         }
@@ -407,10 +409,12 @@ public class HybridChunkRetrievalService {
     }
 
     /** 构建证据窗口文本：根据聚类的切片范围和邻居窗口拼接切片文本 */
+    public record SourceSpan(long chunkId, int chunkIndex, int start, int end) {}
+
     private String buildEvidenceWindow(
             Map<String, Object> row,
             RetrievalCluster cluster,
-            Map<Long, List<DocumentChunkEntity>> chunkWindowCache) {
+            Map<Long, List<DocumentChunkEntity>> chunkWindowCache, List<SourceSpan> spans) {
         Long groupId = requireLong(getValue(row, "groupId"), "groupId");
         Long documentId = requireLong(getValue(row, "documentId"), "documentId");
         String fileName = requireText(getValue(row, "fileName"), "fileName");
@@ -422,6 +426,7 @@ public class HybridChunkRetrievalService {
         }
         int startIndex = cluster.expandedStartChunkIndex(neighborWindow);
         int endIndex = cluster.expandedEndChunkIndex(neighborWindow);
+        String header = "文件名：" + fileName + "\n";
         StringBuilder builder = new StringBuilder();
         for (DocumentChunkEntity chunk : chunks) {
             if (chunk.getChunkIndex() != null
@@ -431,13 +436,15 @@ public class HybridChunkRetrievalService {
                 if (!builder.isEmpty()) {
                     builder.append("\n");
                 }
+                int start = header.length() + builder.length();
                 builder.append(chunk.getChunkText().trim());
+                spans.add(new SourceSpan(chunk.getId(), chunk.getChunkIndex(), start, header.length() + builder.length()));
             }
         }
         if (builder.isEmpty()) {
             return null;
         }
-        return "文件名：" + fileName + "\n" + builder;
+        return header + builder;
     }
 
     /** 将候选切片聚合为类簇：同一文档中连续的切片合并为一个类簇 */

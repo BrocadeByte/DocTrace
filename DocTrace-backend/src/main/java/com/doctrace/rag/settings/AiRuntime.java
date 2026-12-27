@@ -1,5 +1,6 @@
 package com.doctrace.rag.settings;
 
+import com.doctrace.rag.assistant.memory.ContextBudget;
 import com.doctrace.rag.common.exception.BusinessException;
 import com.doctrace.rag.engine.web.WebSearchProvider;
 import com.doctrace.rag.ingestion.service.pipeline.parser.DocumentVision;
@@ -23,7 +24,7 @@ import static com.doctrace.rag.settings.AiSettings.Section.*;
 @Service
 public class AiRuntime implements ChatModel {
     public record Snapshot(Map<Section, Entry> entries, String model, ChatModel chat, DocumentVision vision,
-                           WebSearchProvider web, LlmCostCalculator prices) {
+                           WebSearchProvider web, LlmCostCalculator prices, ContextBudget contextBudget) {
         public <T> Flux<T> pin(Flux<T> stream) {
             return stream.contextWrite(ctx -> ctx.put(Snapshot.class, this));
         }
@@ -31,10 +32,12 @@ public class AiRuntime implements ChatModel {
 
     private final ServiceClients clients;
     private final AiSettingsStore store;
+    private final ContextBudget defaultBudget;
     private final AtomicReference<Snapshot> active = new AtomicReference<>();
     private final ThreadLocal<Snapshot> bound = new ThreadLocal<>();
 
-    public AiRuntime(ServiceClients clients, AiSettingsStore store) {
+    public AiRuntime(ServiceClients clients, AiSettingsStore store, ContextBudget defaultBudget) {
+        this.defaultBudget = defaultBudget;
         this.clients = clients;
         this.store = store;
         active.set(build(store.load(), null, null));
@@ -65,7 +68,7 @@ public class AiRuntime implements ChatModel {
 
     private Spec resolve(Map<Section, Entry> entries, Section section) {
         var entry = entries.get(section);
-        return entry == null || entry.value() == null ? clients.defaults.get(section) : entry.value();
+        return entry == null || entry.value() == null ? clients.defaults.get(section) : (Spec) entry.value();
     }
 
     private Snapshot build(Map<Section, Entry> entries, Snapshot old, Section changed) {
@@ -76,15 +79,22 @@ public class AiRuntime implements ChatModel {
                 ? clients.vision(vision, model, false) : old.vision();
         var web = resolve(entries, WEB);
         var search = old == null || changed == WEB ? (web.enabled() ? clients.web(web) : null) : old.web();
+        var context = entries.get(CONTEXT);
+        var budget = context != null && context.value() instanceof ContextSpec spec ? spec.budget() : defaultBudget;
         return new Snapshot(Map.copyOf(entries), chat.model(), model, parser,
-                search != null && search.available() ? search : null, new LlmCostCalculatorImpl(resolve(entries, PRICING).rates()));
+                search != null && search.available() ? search : null, new LlmCostCalculatorImpl(resolve(entries, PRICING).rates()), budget);
     }
 
     public Response view() {
-        var entries = active.get().entries();
+        var snapshot = active.get();
+        var entries = snapshot.entries();
         var views = new EnumMap<Section, View>(Section.class);
         for (var section : Section.values()) {
             var entry = entries.getOrDefault(section, new Entry(0, null));
+            if (section == CONTEXT) {
+                views.put(section, new View(entry.revision(), entry.value() != null, false, ContextSpec.of(snapshot.contextBudget())));
+                continue;
+            }
             var value = resolve(entries, section);
             views.put(section, new View(entry.revision(), entry.value() != null, value.hasKey(), value.masked()));
         }
@@ -137,31 +147,62 @@ public class AiRuntime implements ChatModel {
         }
     }
 
-    public Response change(Section section, Request request, long actor, Action action) {
-        boolean test = action == Action.TEST;
-        boolean reset = action == Action.RESET;
+    public Response saveContext(ContextRequest request, long actor) {
         var before = active.get();
-        var old = before.entries().getOrDefault(section, new Entry(0, null));
-        check(request != null && request.revision() == old.revision(), "配置已更新，请刷新页面");
+        check(request != null && request.config() != null, "上下文配置不能为空");
+        check(request.chatRevision() != null && request.chatRevision() == revision(before, CHAT), "对话模型已更新，请刷新页面");
+        checkRevision(before, CONTEXT, request.revision());
+        return publish(before, CONTEXT, request.config(), actor);
+    }
+
+    private static long revision(Snapshot snapshot, Section section) {
+        var entry = snapshot.entries().get(section);
+        return entry == null ? 0 : entry.revision();
+    }
+
+    private void checkRevision(Snapshot snapshot, Section section, long revision) {
+        check(revision == revision(snapshot, section), "配置已更新，请刷新页面");
         check(store.writable(), "请先设置部署密钥 DOCTRACE_CONFIG_KEY");
-        var spec = reset ? null : clients.validate(section, request.config(), resolve(before.entries(), section));
+    }
+
+    public Response change(Section section, Request request, long actor, Action action) {
+        var before = active.get();
+        check(request != null, "配置不能为空");
+        checkRevision(before, section, request.revision());
+        boolean reset = action == Action.RESET;
+        if (section == CONTEXT) {
+            check(reset, "上下文配置无需连接测试");
+            return publish(before, CONTEXT, null, actor);
+        }
+        var previous = resolve(before.entries(), section);
+        var spec = reset ? null : clients.validate(section, request.config(), previous);
+        if (section == CHAT && action != Action.TEST) {
+            var target = reset ? clients.defaults.get(CHAT) : spec;
+            if (!Objects.equals(previous.model(), target.model()) || !Objects.equals(previous.provider(), target.provider())
+                    || !Objects.equals(previous.url(), target.url())) {
+                check(request.modelWindow() != null && request.modelWindow() >= before.contextBudget().window(),
+                        "请核对目标模型容量，若小于当前配置窗口，请先调小上下文窗口");
+            }
+        }
         if (!reset) {
-            check(!test || section != PRICING && spec.enabled(), "请先启用服务");
+            check(action != Action.TEST || section != PRICING && spec.enabled(), "请先启用服务");
             probe(section, spec, before);
         }
-        if (test) return view();
-        synchronized (this) {
-            check(active.get() == before, "测试期间配置发生变化，请刷新页面");
-            var next = new Entry(old.revision() + 1, spec);
-            var entries = new EnumMap<Section, Entry>(Section.class);
-            entries.putAll(before.entries());
-            entries.put(section, next);
-            Snapshot candidate;
-            try { candidate = build(entries, before, section); }
-            catch (RuntimeException ex) { throw new BusinessException("无法创建客户端，原配置未变"); }
-            store.write(section, next, actor);
-            active.set(candidate);
-            return view();
-        }
+        return action == Action.TEST ? view() : publish(before, section, spec, actor);
+    }
+
+    private synchronized Response publish(Snapshot before, Section section, Config value, long actor) {
+        check(active.get() == before, "配置发生变化，请刷新页面");
+        var next = new Entry(revision(before, section) + 1, value);
+        var entries = new EnumMap<Section, Entry>(Section.class);
+        entries.putAll(before.entries());
+        entries.put(section, next);
+        Snapshot candidate;
+        try { candidate = build(entries, before, section); }
+        catch (BusinessException ex) { throw ex; }
+        catch (RuntimeException ex) { throw new BusinessException("无法创建客户端，原配置未变"); }
+        store.write(section, next, actor);
+        active.set(candidate);
+        return view();
     }
 }

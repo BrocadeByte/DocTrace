@@ -80,7 +80,7 @@ public class AiSettingsStore {
         return cipher;
     }
 
-    byte[] encrypt(Section section, long revision, Spec value) {
+    byte[] encrypt(Section section, long revision, Config value) {
         try {
             byte[] nonce = new byte[12];
             random.nextBytes(nonce);
@@ -91,10 +91,11 @@ public class AiSettingsStore {
         } catch (Exception ex) { throw new BusinessException("配置加密失败"); }
     }
 
-    Spec decrypt(Section section, long revision, byte[] bytes) {
+    Config decrypt(Section section, long revision, byte[] bytes) {
         try {
             var cipher = cipher(Cipher.DECRYPT_MODE, Arrays.copyOf(bytes, 12), section, revision);
-            return json.readValue(cipher.doFinal(bytes, 12, bytes.length - 12), Spec.class);
+            Class<? extends Config> type = section == Section.CONTEXT ? ContextSpec.class : Spec.class;
+            return json.readValue(cipher.doFinal(bytes, 12, bytes.length - 12), type);
         } catch (Exception ex) {
             throw new IllegalStateException("无法读取已保存的 AI 配置，请检查原 DOCTRACE_CONFIG_KEY 和数据库备份");
         }

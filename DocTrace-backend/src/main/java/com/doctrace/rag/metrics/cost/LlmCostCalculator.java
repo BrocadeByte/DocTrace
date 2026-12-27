@@ -16,4 +16,8 @@ public interface LlmCostCalculator {
      * @return 费用金额（单位：元）
      */
     BigDecimal calculate(String modelName, int promptTokens, int completionTokens);
+
+    default BigDecimal calculate(String modelName, int prompt, int completion, Integer cached) {
+        return calculate(modelName, prompt, completion);
+    }
 }

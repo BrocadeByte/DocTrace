@@ -26,43 +26,16 @@ public record KnowledgeBaseSearchToolResponse(
         /**
          * 检索到的证据片段列表
          */
-        List<Evidence> evidences,
-        /**
-         * 引用来源列表，用于前端展示引用信息
-         */
-        List<com.doctrace.rag.qa.model.vo.AskQuestionResponse.Citation> citations
+        List<Evidence> evidences
 ) {
-
     public KnowledgeBaseSearchToolResponse {
-        evidences = evidences == null ? List.of() : List.copyOf(evidences);
-        citations = citations == null ? List.of() : List.copyOf(citations);
+        evidences = List.copyOf(evidences);
     }
 
-    public record Evidence(
-            /**
-             * 文档ID，标识证据来源文档
-             */
-            Long documentId,
-            /**
-             * 文档块ID，标识证据来源的具体文档片段
-             */
-            Long chunkId,
-            /**
-             * 文档块在原始文档中的索引位置
-             */
-            Integer chunkIndex,
-            /**
-             * 文件名，证据来源的文件名称
-             */
-            String fileName,
-            /**
-             * 检索相似度分数
-             */
-            double score,
-            /**
-             * 证据文本片段内容
-             */
-            String snippet
-    ) {
-    }
+    /** 模型只接收轮内编号、文件名和原文。真实定位信息始终来自服务器。 */
+    public record Evidence(String evidenceId, String fileName, String snippet,
+                           @com.fasterxml.jackson.annotation.JsonIgnore Long documentId,
+                           @com.fasterxml.jackson.annotation.JsonIgnore Long chunkId,
+                           @com.fasterxml.jackson.annotation.JsonIgnore Integer chunkIndex,
+                           @com.fasterxml.jackson.annotation.JsonIgnore double score) {}
 }

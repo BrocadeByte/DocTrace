@@ -16,19 +16,15 @@ import com.doctrace.rag.assistant.model.vo.chat.AssistantClarification;
 import com.doctrace.rag.auth.CurrentUserService;
 import com.doctrace.rag.common.exception.BusinessException;
 import com.doctrace.rag.group.service.GroupMembershipService;
-import com.doctrace.rag.metrics.LlmEndpoint;
 import com.doctrace.rag.metrics.LlmModule;
 import com.doctrace.rag.metrics.collector.LlmUsageCollector;
 import com.doctrace.rag.settings.AiRuntime;
-import com.doctrace.rag.metrics.model.dto.LlmUsageRecordDTO;
+import com.doctrace.rag.metrics.RequestMetrics;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
 import java.util.List;
 
 /**
@@ -48,8 +44,6 @@ public class AssistantService {
     private final LlmUsageCollector llmUsageCollector;
     private final AiRuntime runtime;
 
-    private static final Logger log = LoggerFactory.getLogger(AssistantService.class);
-    private static final int TOKEN_ESTIMATE_DIVISOR = 4;
 
     public AssistantService(
             AssistantMessageMapper messages,
@@ -229,18 +223,6 @@ public class AssistantService {
         }
     }
 
-    /**
-     * Token 估算：基于字符数除以 4 的简化估算。
-     * <p>ReactAgent 框架不直接暴露 token usage，因此采用估算方式。
-     * 未来若框架支持精确 token 返回，可替换为精确值。</p>
-     */
-    private int estimateTokens(String text) {
-        if (text == null || text.isEmpty()) {
-            return 0;
-        }
-        return text.length() / TOKEN_ESTIMATE_DIVISOR;
-    }
-
     public AiRuntime.Snapshot models() {
         return runtime.current();
     }
@@ -249,52 +231,7 @@ public class AssistantService {
         return runtime.using(snapshot, work);
     }
 
-    /** 统计失败不影响本轮回答。 */
-    public void recordUsage(
-            Long userId,
-            Long groupId,
-            Long sessionId,
-            String endpoint,
-            String userMessage,
-            String reply,
-            long startTime,
-            boolean success,
-            String errorMessage
-    ) {
-        try {
-            var snapshot = runtime.current();
-            long latencyMs = System.currentTimeMillis() - startTime;
-            int promptTokens = estimateTokens(userMessage);
-            int completionTokens = estimateTokens(reply);
-            int totalTokens = promptTokens + completionTokens;
-
-            BigDecimal costAmount = snapshot.prices().calculate(snapshot.model(), promptTokens, completionTokens);
-
-            LlmUsageRecordDTO record = LlmUsageRecordDTO.builder()
-                    .userId(userId)
-                    .groupId(groupId)
-                    .module(LlmModule.ASSISTANT)
-                    .endpoint(endpoint)
-                    .sessionId(sessionId != null ? sessionId.toString() : null)
-                    .promptTokens(promptTokens)
-                    .completionTokens(completionTokens)
-                    .totalTokens(totalTokens)
-                    .isEstimated(true)
-                    .costAmount(costAmount)
-                    .latencyMs(latencyMs)
-                    .success(success)
-                    .errorMessage(errorMessage)
-                    .modelName(snapshot.model())
-                    .build();
-
-            llmUsageCollector.record(record);
-
-            if (log.isDebugEnabled()) {
-                log.debug("Assistant LLM 用量已记录: endpoint={}, success={}, promptTokens={}, completionTokens={}, totalTokens={}, latencyMs={}",
-                        endpoint, success, promptTokens, completionTokens, totalTokens, latencyMs);
-            }
-        } catch (Exception e) {
-            log.warn("Assistant LLM 用量记录失败，不影响主流程: {}", e.getMessage(), e);
-        }
+    public void recordUsage(Long user, Long group, Long session, String endpoint, RequestMetrics metrics, boolean success) {
+        metrics.finish(llmUsageCollector, LlmModule.ASSISTANT, endpoint, user, group, session, runtime.current().model(), success);
     }
 }

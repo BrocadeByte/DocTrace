@@ -1,6 +1,6 @@
 package com.doctrace.rag.assistant.agent;
 
-import com.doctrace.rag.qa.model.vo.AskQuestionResponse;
+import com.doctrace.rag.assistant.model.vo.tool.KnowledgeBaseSearchToolResponse.Evidence;
 import com.doctrace.rag.qa.rag.RetrievalStatus;
 
 import java.util.List;
@@ -11,7 +11,7 @@ public class AssistantKnowledgeBaseToolResultHolder {
     enum State { NOT_STARTED, RUNNING, COMPLETED, FAILED }
 
     private final AtomicReference<State> state = new AtomicReference<>(State.NOT_STARTED);
-    private volatile List<AskQuestionResponse.Citation> citations = List.of();
+    private volatile List<Evidence> evidences = List.of();
     private volatile RetrievalStatus status;
     private volatile RuntimeException failure;
 
@@ -21,8 +21,8 @@ public class AssistantKnowledgeBaseToolResultHolder {
         return state.compareAndSet(State.NOT_STARTED, State.RUNNING);
     }
 
-    void complete(RetrievalStatus status, List<AskQuestionResponse.Citation> citations) {
-        this.citations = List.copyOf(citations);
+    void complete(RetrievalStatus status, List<Evidence> evidences) {
+        this.evidences = List.copyOf(evidences);
         this.status = status;
         state.set(status == RetrievalStatus.RETRIEVAL_FAILED ? State.FAILED : State.COMPLETED);
     }
@@ -40,8 +40,8 @@ public class AssistantKnowledgeBaseToolResultHolder {
         return status == RetrievalStatus.SUCCESS || status == RetrievalStatus.PARTIAL_SUCCESS;
     }
 
-    List<AskQuestionResponse.Citation> currentCitations() {
-        return citations;
+    List<Evidence> evidences() {
+        return evidences;
     }
 
     String terminalMessage() {

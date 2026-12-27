@@ -27,7 +27,6 @@ import reactor.core.publisher.Flux;
 
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -362,7 +361,6 @@ public class QaChatService {
                 Prompt userPrompt = createUserPrompt(question, evidenceBundle);
 
                 AtomicReference<UsageInfo> usageRef = new AtomicReference<>();
-                AtomicInteger charCount = new AtomicInteger(0);
 
                 // 流式场景使用纯文本 System Prompt，覆盖默认的 JSON 输出要求
                 // 使用 chatResponse() 获取 Flux<ChatResponse> 以便提取 usage
@@ -386,9 +384,6 @@ public class QaChatService {
                                         if (response.getResult() != null && response.getResult().getOutput() != null) {
                                                 text = response.getResult().getOutput().getText();
                                         }
-                                        if (text != null) {
-                                                charCount.addAndGet(text.length());
-                                        }
                                         return text;
                                 })
                                 .filter(StringUtils::hasText)
@@ -399,9 +394,7 @@ public class QaChatService {
 
                                         UsageInfo usage = usageRef.get();
                                         if (usage == null) {
-                                                int estimatedCompletion = charCount.get() / 4;
-                                                usage = new UsageInfo(0, estimatedCompletion, estimatedCompletion, true,
-                                                                latencyMs);
+                                                usage = new UsageInfo(0, 0, 0, true, latencyMs);
                                         } else {
                                                 usage = new UsageInfo(usage.promptTokens(), usage.completionTokens(),
                                                                 usage.totalTokens(), usage.estimated(), latencyMs);

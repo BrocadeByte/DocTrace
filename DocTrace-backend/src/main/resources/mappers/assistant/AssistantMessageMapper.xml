@@ -77,18 +77,24 @@
         where session_id = #{sessionId}
     </select>
 
-    <select id="selectBySessionIdOrderByCreatedAt" resultMap="assistantMessageEntityMap">
-        select id,
-               session_id,
-               role,
-               tool_mode,
-               group_id,
-               content,
-               structured_payload,
-               created_at
+    <!-- 游标和排序统一使用递增的消息 ID。澄清中的原问题和确认卡由图快照恢复。 -->
+    <select id="selectUncompressed" resultMap="assistantMessageEntityMap">
+        select id, role, tool_mode, content, group_id,
+               (select jsonb_agg(jsonb_build_object('documentId', c->'documentId', 'chunkId', c->'chunkId'))
+                from jsonb_array_elements(case when structured_payload->>'citationVersion' = '2'
+                    and jsonb_typeof(structured_payload->'citations') = 'array'
+                    then structured_payload->'citations' else '[]'::jsonb end) c
+                where exists (select 1 from assistant_sessions s
+                    join group_memberships gm on gm.user_id=s.user_id
+                    join groups g on g.id=gm.group_id and g.status='ACTIVE'
+                    where s.id=assistant_messages.session_id and gm.group_id=assistant_messages.group_id)
+               ) as structured_payload
         from assistant_messages
-        where session_id = #{sessionId} and <include refid="memoryEligible"/>
-        order by created_at asc, id asc
+        where session_id = #{sessionId} and id &gt; #{after} and <include refid="memoryEligible"/>
+          and not exists (select 1 from assistant_messages p
+              where p.session_id = #{sessionId} and p.structured_payload->>'status' = 'WAITING_CONFIRMATION'
+                and (p.id = assistant_messages.id or p.parent_message_id = assistant_messages.id))
+        order by id
     </select>
 
     <select id="selectRecentBySessionId" resultMap="assistantMessageEntityMap">

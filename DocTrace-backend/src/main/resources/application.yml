@@ -94,3 +94,14 @@ document:
     max-images: ${DOCUMENT_VISION_MAX_IMAGES:50}
     timeout-seconds: ${DOCUMENT_VISION_TIMEOUT_SECONDS:60}
     max-concurrency: ${DOCUMENT_VISION_MAX_CONCURRENCY:2}
+
+# 助手模型输入预算（Token）。按实际模型窗口设置，所有用户请求共享配置，各自独立计量。
+assistant:
+  context:
+    window: 131072
+    output-reserve: 16384
+    headroom: 8192
+    threshold-ratio: 0.8
+    max-tokens: 48000
+    retain-tokens: 12000
+    summary-tokens: 3000

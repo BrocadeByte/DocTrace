@@ -13,6 +13,8 @@ import java.math.BigDecimal;
 @Builder
 public class LlmUsageRecordDTO {
 
+    private com.doctrace.rag.metrics.RequestMetrics.Details details;
+
     /** 调用用户 ID */
     private Long userId;
 

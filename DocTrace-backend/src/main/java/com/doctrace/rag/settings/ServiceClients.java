@@ -115,9 +115,10 @@ public class ServiceClients {
                     .retryTemplate(retry).build();
         }
         String endpoint = s.url().strip().replaceFirst("/+$", "").replaceFirst("/v1$", "");
+        web.filter(com.doctrace.rag.metrics.StreamTiming.observe(json));
         var api = OpenAiApi.builder().baseUrl(endpoint).apiKey(s.key())
                 .restClientBuilder(rest).webClientBuilder(web).build();
-        var options = OpenAiChatOptions.builder().model(s.model());
+        var options = OpenAiChatOptions.builder().model(s.model()).streamUsage(true);
         if (s.temperature()!=null) options.temperature(s.temperature());
         return OpenAiChatModel.builder().openAiApi(api).defaultOptions(options.build()).retryTemplate(retry).build();
     }

@@ -45,6 +45,9 @@ public interface AssistantMessageMapper {
      * @param sessionId 会话ID，不能为空
      * @return 消息总数，若会话不存在返回 0
      */
+    List<AssistantMessageEntity> selectUncompressed(@Param("sessionId") Long sessionId,
+                                                    @Param("after") long after);
+
     Long countBySessionId(@Param("sessionId") Long sessionId);
 
     /**
@@ -53,8 +56,6 @@ public interface AssistantMessageMapper {
      * @param sessionId 会话ID，不能为空
      * @return 消息实体列表，按创建时间升序
      */
-    List<AssistantMessageEntity> selectBySessionIdOrderByCreatedAt(@Param("sessionId") Long sessionId);
-
     /**
      * 查询指定会话最近 N 条消息，按创建时间降序排列
      *

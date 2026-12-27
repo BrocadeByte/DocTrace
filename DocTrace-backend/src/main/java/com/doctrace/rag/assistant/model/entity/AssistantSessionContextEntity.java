@@ -42,7 +42,7 @@ public class AssistantSessionContextEntity {
      */
     private Long compactSummaryRangeEndMessageId;
     /**
-     * 会话摘要文本，由 {@link AssistantSessionSummaryService} 生成的简明历史摘要
+     * 旧版会话摘要文本，兼容历史数据
      * <p>选填，为空表示尚未生成</p>
      */
     private String summaryText;

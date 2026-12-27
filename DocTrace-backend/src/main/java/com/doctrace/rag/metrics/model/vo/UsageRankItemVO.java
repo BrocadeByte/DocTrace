@@ -19,6 +19,10 @@ public class UsageRankItemVO {
     /** 总请求次数 */
     private Long totalRequests;
 
+    private Long calls;
+    private BigDecimal cacheRate;
+    private String userCode;
+
     /** 总 token 消耗数 */
     private Long totalTokens;
 

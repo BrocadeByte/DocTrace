@@ -2,9 +2,11 @@ package com.doctrace.rag.assistant.agent;
 
 import com.doctrace.rag.assistant.model.vo.tool.KnowledgeBaseSearchToolResponse;
 import com.doctrace.rag.common.exception.BusinessException;
-import com.doctrace.rag.qa.model.vo.AskQuestionResponse.Citation;
 import com.doctrace.rag.qa.rag.RetrievalStatus;
 import com.doctrace.rag.qa.service.QaRetrievalService;
+import com.doctrace.rag.settings.AiRuntime;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.beans.factory.annotation.Autowired;
 import lombok.extern.slf4j.Slf4j;
 import com.doctrace.rag.qa.service.QaRetrievalService.QaRetrievalResult;
 import org.springframework.ai.chat.model.ToolContext;
@@ -14,10 +16,8 @@ import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Objects;
+import java.util.function.BiFunction;
 
 /**
  * 知识库检索工具。
@@ -31,20 +31,32 @@ public class AssistantKnowledgeBaseTool {
     public static final String TOOL_NAME = "knowledgeBaseSearch";
     public static final String GROUP_ID_CONTEXT_KEY = "groupId";
     public static final String RESULT_HOLDER_CONTEXT_KEY = "knowledgeBaseToolResultHolder";
-    private static final int SNIPPET_LIMIT = 400;
 
-    private final QaRetrievalService qaRetrievalService;
+    private final BiFunction<Long, String, QaRetrievalResult> retrieve;
 
+    @Autowired
     public AssistantKnowledgeBaseTool(QaRetrievalService qaRetrievalService) {
-        this.qaRetrievalService = qaRetrievalService;
+        this(qaRetrievalService::retrieveEvidence);
+    }
+
+    private AssistantKnowledgeBaseTool(BiFunction<Long, String, QaRetrievalResult> retrieve) {
+        this.retrieve = retrieve;
+    }
+
+    // Agent 在独立线程执行工具，查询规划需沿用本轮模型、费率和用量记录。
+    AssistantKnowledgeBaseTool forRun(ChatModel model) {
+        if (!(model instanceof AiRuntime runtime)) return this;
+        var snapshot = runtime.current();
+        return new AssistantKnowledgeBaseTool((group, query) ->
+                runtime.using(snapshot, () -> retrieve.apply(group, query)));
     }
 
     /**
      * 执行知识库检索。
      * <p>作为 Spring AI Tool 暴露给 ReactAgent，Agent 会在需要检索外部知识时自动调用。
      * 每轮只执行一次检索，重复请求保留首次检索结果，下一轮可以继续检索。</p>
-     * <p>检索结果通过 {@link AssistantKnowledgeBaseToolResultHolder} 记录引用列表，
-     * 供 {@link AssistantAgentFacade} 在构建最终响应时使用。</p>
+     * <p>检索结果通过 {@link AssistantKnowledgeBaseToolResultHolder} 暂存本次候选原文，
+     * 供 {@link AssistantAgentFacade} 在回答生成后校验并组装引用。</p>
      *
      * @param query       用于检索知识库的查询文本，通常为用户的当前问题
      * @param toolContext Spring AI 工具上下文，包含 groupId 和结果持有器
@@ -64,10 +76,9 @@ public class AssistantKnowledgeBaseTool {
             return stopped("DUPLICATE_TOOL_CALL", "本轮已请求过知识库检索，请停止调用工具。");
         }
         try {
-            var result = qaRetrievalService.retrieveEvidence(groupId, requireQuery(query));
+            var result = retrieve.apply(groupId, requireQuery(query));
             var response = toResponse(result);
-            // 摘录仅用于展示和历史回看，避免向模型重复发送已有的证据正文。
-            resultHolder.complete(result.bundle().status(), snapshotCitations(response));
+            resultHolder.complete(result.bundle().status(), response.evidences());
             return response;
         } catch (RuntimeException ex) {
             // 框架可能把工具异常写入模型上下文，在这里截断，不回传服务商报错或密钥。
@@ -77,30 +88,8 @@ public class AssistantKnowledgeBaseTool {
         }
     }
 
-    private List<Citation> snapshotCitations(KnowledgeBaseSearchToolResponse response) {
-        var byChunk = new HashMap<Long, KnowledgeBaseSearchToolResponse.Evidence>();
-        for (var evidence : response.evidences()) {
-            if (evidence.chunkId() != null) byChunk.putIfAbsent(evidence.chunkId(), evidence);
-        }
-        return response.citations().stream().map(citation -> {
-            var evidence = byChunk.get(citation.chunkId());
-            if (evidence == null || !Objects.equals(citation.documentId(), evidence.documentId())
-                    || !StringUtils.hasText(evidence.snippet())) {
-                return citation;
-            }
-            String text = evidence.snippet().strip();
-            String header = "文件名：" + evidence.fileName() + "\n";
-            if (text.startsWith(header)) text = text.substring(header.length()).strip();
-            if (text.codePointCount(0, text.length()) > SNIPPET_LIMIT) {
-                text = text.substring(0, text.offsetByCodePoints(0, SNIPPET_LIMIT - 1)) + "…";
-            }
-            return new Citation(citation.documentId(), citation.chunkId(), citation.chunkIndex(),
-                    citation.fileName(), citation.score(), text);
-        }).toList();
-    }
-
     private KnowledgeBaseSearchToolResponse stopped(String code, String message) {
-        return new KnowledgeBaseSearchToolResponse(false, code, message, null, message, List.of(), List.of());
+        return new KnowledgeBaseSearchToolResponse(false, code, message, null, message, List.of());
     }
 
     private KnowledgeBaseSearchToolResponse toResponse(QaRetrievalResult result) {
@@ -115,8 +104,7 @@ public class AssistantKnowledgeBaseTool {
                 null,
                 result.bundle().evidenceLevel() == null ? null : result.bundle().evidenceLevel().name(),
                 result.bundle().evidenceGuidance(),
-                documents.stream().map(this::toEvidence).toList(),
-                result.citations()
+                AssistantEvidence.sources(documents)
         );
     }
 
@@ -144,37 +132,5 @@ public class AssistantKnowledgeBaseTool {
             return holder;
         }
         throw new BusinessException("知识库检索缺少结果上下文");
-    }
-
-    private KnowledgeBaseSearchToolResponse.Evidence toEvidence(Document document) {
-        Map<String, Object> metadata = document.getMetadata();
-        return new KnowledgeBaseSearchToolResponse.Evidence(
-                readLong(metadata, "documentId"),
-                readLong(metadata, "chunkId"),
-                readInteger(metadata, "chunkIndex"),
-                readText(metadata, "fileName"),
-                readScore(metadata),
-                document.getText()
-        );
-    }
-
-    private Long readLong(Map<String, Object> metadata, String key) {
-        Object value = metadata.get(key);
-        return value instanceof Number number ? number.longValue() : null;
-    }
-
-    private Integer readInteger(Map<String, Object> metadata, String key) {
-        Object value = metadata.get(key);
-        return value instanceof Number number ? number.intValue() : null;
-    }
-
-    private double readScore(Map<String, Object> metadata) {
-        Object value = metadata.get("score");
-        return value instanceof Number number ? number.doubleValue() : 0D;
-    }
-
-    private String readText(Map<String, Object> metadata, String key) {
-        Object value = metadata.get(key);
-        return value instanceof String text ? text : null;
     }
 }

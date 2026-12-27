@@ -3,11 +3,9 @@ package com.doctrace.rag.assistant.service;
 import com.doctrace.rag.assistant.mapper.AssistantMessageMapper;
 import com.doctrace.rag.assistant.mapper.AssistantSessionContextMapper;
 import com.doctrace.rag.assistant.mapper.AssistantSessionMapper;
-import com.doctrace.rag.assistant.memory.AssistantSessionSummaryService;
-import com.doctrace.rag.assistant.memory.AssistantShortTermMemoryMaintenanceService;
+import com.doctrace.rag.assistant.memory.CompactionCheckpoint;
 import com.doctrace.rag.assistant.model.dto.message.AssistantMessageCreateDTO;
 import com.doctrace.rag.assistant.model.entity.AssistantMessageEntity;
-import com.doctrace.rag.assistant.model.entity.AssistantSessionContextEntity;
 import com.doctrace.rag.assistant.model.entity.AssistantSessionEntity;
 import com.doctrace.rag.assistant.model.enums.AssistantMessageRole;
 import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
@@ -27,8 +25,7 @@ import java.util.List;
 /**
  * 助手会话管理服务。
  * <p>管理会话消息的持久化、查询、上下文加载等功能。</p>
- * <p>职责包括：消息保存（用户消息和助手消息）、最近消息加载、会话上下文构建、
- * 短期记忆维护触发等。</p>
+ * <p>职责包括：消息保存（用户消息和助手消息）、最近消息加载、会话上下文构建等。</p>
  */
 @Service
 public class AssistantConversationService {
@@ -38,8 +35,6 @@ public class AssistantConversationService {
     private final AssistantMessageMapper assistantMessageMapper;
     private final AssistantSessionContextMapper assistantSessionContextMapper;
     private final AssistantSessionMapper assistantSessionMapper;
-    private final AssistantSessionSummaryService assistantSessionSummaryService;
-    private final AssistantShortTermMemoryMaintenanceService assistantShortTermMemoryMaintenanceService;
     private final AssistantSessionService assistantSessionService;
     private final CurrentUserService currentUserService;
     private final ObjectMapper objectMapper;
@@ -48,8 +43,6 @@ public class AssistantConversationService {
             AssistantMessageMapper assistantMessageMapper,
             AssistantSessionContextMapper assistantSessionContextMapper,
             AssistantSessionMapper assistantSessionMapper,
-            AssistantSessionSummaryService assistantSessionSummaryService,
-            AssistantShortTermMemoryMaintenanceService assistantShortTermMemoryMaintenanceService,
             AssistantSessionService assistantSessionService,
             CurrentUserService currentUserService,
             ObjectMapper objectMapper
@@ -57,8 +50,6 @@ public class AssistantConversationService {
         this.assistantMessageMapper = assistantMessageMapper;
         this.assistantSessionContextMapper = assistantSessionContextMapper;
         this.assistantSessionMapper = assistantSessionMapper;
-        this.assistantSessionSummaryService = assistantSessionSummaryService;
-        this.assistantShortTermMemoryMaintenanceService = assistantShortTermMemoryMaintenanceService;
         this.assistantSessionService = assistantSessionService;
         this.currentUserService = currentUserService;
         this.objectMapper = objectMapper;
@@ -66,7 +57,7 @@ public class AssistantConversationService {
 
     /**
      * 保存用户消息。
-     * <p>将用户发送的消息持久化为 {@code USER} 角色的消息记录，并触发短期记忆维护。</p>
+     * <p>将用户发送的消息持久化为 {@code USER} 角色的消息记录。</p>
      *
      * @param currentUserId 当前登录用户ID
      * @param dto           消息创建请求体，包含会话ID、工具模式、消息内容等
@@ -80,7 +71,7 @@ public class AssistantConversationService {
 
     /**
      * 保存助手回复消息。
-     * <p>将 Agent 生成的回复内容持久化为 {@code ASSISTANT} 角色的消息记录，并触发短期记忆维护。</p>
+     * <p>将 Agent 生成的回复内容持久化为 {@code ASSISTANT} 角色的消息记录。</p>
      *
      * @param currentUserId 当前登录用户ID
      * @param dto           消息创建请求体，包含会话ID、工具模式、回复内容等
@@ -113,50 +104,6 @@ public class AssistantConversationService {
     }
 
     /**
-     * 加载会话的完整对话上下文。
-     * <p>构建包含摘要文本、压缩摘要、会话记忆和最近消息的上下文对象。加载策略如下：</p>
-     * <ol>
-     *   <li>优先使用已有的紧凑摘要和会话记忆；</li>
-     *   <li>尝试复用已持久化的摘要；</li>
-     *   <li>如果消息量或 token 数超过阈值，则触发摘要生成。</li>
-     * </ol>
-     *
-     * @param currentUserId 当前登录用户ID，用于校验会话归属权
-     * @param sessionId     目标会话ID
-     * @param recentLimit   要加载的最近消息数量
-     * @return 会话对话上下文对象，包含摘要和最近消息
-     * @throws BusinessException 如果会话不存在或参数非法
-     */
-    public AssistantConversationContext loadConversationContext(Long currentUserId, Long sessionId, int recentLimit) {
-        AssistantSessionEntity session = requireOwnedSession(requireUserId(currentUserId), requireSessionId(sessionId));
-        int safeLimit = normalizeLimit(recentLimit);
-        AssistantSessionContextEntity sessionContext = assistantSessionContextMapper.selectBySessionId(session.getId());
-        List<AssistantMessageVO> recentMessages = assistantMessageMapper.selectRecentBySessionId(session.getId(), safeLimit).stream()
-                .sorted(Comparator.comparing(AssistantMessageEntity::getCreatedAt).thenComparing(AssistantMessageEntity::getId))
-                .map(this::toMessageVO)
-                .toList();
-        String compactSummary = normalizeOptionalText(sessionContext == null ? null : sessionContext.getCompactSummary());
-        String sessionMemory = normalizeOptionalText(sessionContext == null ? null : sessionContext.getSessionMemory());
-        // 运行时上下文优先复用已沉淀的 summary / compact / session memory，避免每次都把全量消息塞给模型。
-        String summaryText = assistantSessionSummaryService.loadReusableSummary(session.getId(), session.getLastMessageAt());
-        if (summaryText != null) {
-            return new AssistantConversationContext(summaryText, compactSummary, sessionMemory, recentMessages);
-        }
-        Long totalMessages = assistantMessageMapper.countBySessionId(session.getId());
-        List<AssistantMessageEntity> allMessages = assistantMessageMapper.selectBySessionIdOrderByCreatedAt(session.getId());
-        int estimatedTokens = assistantSessionSummaryService.estimateTokens(allMessages);
-        if (assistantSessionSummaryService.shouldSummarize(
-                totalMessages == null ? 0 : totalMessages,
-                estimatedTokens,
-                session.getLastMessageAt()
-        )) {
-            String generatedSummary = assistantSessionSummaryService.summarizeAndPersist(session.getId(), allMessages, safeLimit);
-            return new AssistantConversationContext(generatedSummary, compactSummary, sessionMemory, recentMessages);
-        }
-        return new AssistantConversationContext(null, compactSummary, sessionMemory, recentMessages);
-    }
-
-    /**
      * 获取会话对话上下文（对外接口）。
      * <p>自动获取当前登录用户身份，加载指定会话的对话上下文，并转为 VO 返回给前端。</p>
      *
@@ -170,10 +117,11 @@ public class AssistantConversationService {
             int recentLimit
     ) {
         Long currentUserId = currentUserService.requireBusinessUser().userId();
-        var session = requireOwnedSession(requireUserId(currentUserId), requireSessionId(sessionId));
+        requireOwnedSession(requireUserId(currentUserId), requireSessionId(sessionId));
         var history = assistantMessageMapper.selectHistory(sessionId, normalizeLimit(recentLimit));
+        var context = assistantSessionContextMapper.selectBySessionId(sessionId);
         return new AssistantConversationContextVO(
-                assistantSessionSummaryService.loadReusableSummary(sessionId, session.getLastMessageAt()),
+                CompactionCheckpoint.display(context, objectMapper),
                 history.reversed().stream().map(this::toMessageVO).toList());
     }
 
@@ -201,8 +149,6 @@ public class AssistantConversationService {
                 assistantSessionService.autoRenameSessionIfNeeded(userId, session.getId(), safeDto.content());
             }
         }
-        // 消息持久化完成后再维护短期记忆，这样短期摘要看到的是数据库里的真实会话状态。
-        if (role == AssistantMessageRole.ASSISTANT) maintainShortTermMemory(userId, safeDto, role, entity.getId());
         return toMessageVO(entity);
     }
 
@@ -302,32 +248,6 @@ public class AssistantConversationService {
         }
     }
 
-    private void maintainShortTermMemory(
-            Long userId,
-            AssistantMessageCreateDTO dto,
-            AssistantMessageRole role,
-            Long messageId
-    ) {
-        if (messageId == null) {
-            return;
-        }
-        if (role == AssistantMessageRole.USER) {
-            assistantShortTermMemoryMaintenanceService.maintainBeforeResponse(
-                    dto.sessionId(),
-                    dto.toolMode(),
-                    dto.groupId(),
-                    messageId
-            );
-            return;
-        }
-        assistantShortTermMemoryMaintenanceService.maintainAfterResponse(
-                dto.sessionId(),
-                dto.toolMode(),
-                dto.groupId(),
-                messageId
-        );
-    }
-
     private AssistantMessageVO toMessageVO(AssistantMessageEntity entity) {
         return new AssistantMessageVO(
                 entity.getId(),
@@ -341,21 +261,4 @@ public class AssistantConversationService {
         );
     }
 
-    /**
-     * 助手对话上下文记录。
-     * <p>封装 Agent 调用所需的完整对话上下文信息，包括摘要层和最近消息层，
-     * 避免每次请求都将全量历史消息塞入模型上下文窗口。</p>
-     *
-     * @param summaryText    会话摘要文本，可能为 {@code null}（表示尚无摘要）
-     * @param compactSummary 紧凑摘要（短期记忆压缩结果），可能为 {@code null}
-     * @param sessionMemory  会话记忆文本，可能为 {@code null}
-     * @param recentMessages 最近的 N 条消息列表，按时间升序排列
-     */
-    public record AssistantConversationContext(
-            String summaryText,
-            String compactSummary,
-            String sessionMemory,
-            List<AssistantMessageVO> recentMessages
-    ) {
-    }
 }

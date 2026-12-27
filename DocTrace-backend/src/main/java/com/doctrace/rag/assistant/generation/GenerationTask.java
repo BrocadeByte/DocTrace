@@ -28,15 +28,17 @@ final class GenerationTask {
     }
     private AssistantChatStreamEvent terminal;
 
+    final com.doctrace.rag.metrics.RequestMetrics metrics = new com.doctrace.rag.metrics.RequestMetrics();
     final AiRuntime.Snapshot models;
 
     GenerationTask(GenerationContext context, AiRuntime.Snapshot models) {
         this.context = context;
-        this.models = models;
+        this.models = metrics.bind(models);
     }
 
     synchronized void append(String delta) {
         if (frozen) return;
+        metrics.reply(delta);
         buffer.append(delta);
         notifyAll();
     }

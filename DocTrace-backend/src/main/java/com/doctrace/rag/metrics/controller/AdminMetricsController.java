@@ -5,11 +5,15 @@ import com.doctrace.rag.common.api.ApiResponse;
 import com.doctrace.rag.common.log.OperationLog;
 import com.doctrace.rag.metrics.model.enums.StatsPeriod;
 import com.doctrace.rag.metrics.model.vo.MetricsOverviewVO;
+import com.doctrace.rag.metrics.model.vo.ModelStats;
+import com.doctrace.rag.metrics.model.dto.CallLogQuery;
+import com.doctrace.rag.metrics.model.vo.CallLogVO;
 import com.doctrace.rag.metrics.model.vo.UsageRankItemVO;
 import com.doctrace.rag.metrics.model.vo.UsageStatsVO;
 import com.doctrace.rag.metrics.service.LlmUsageStatisticsService;
 import org.springframework.web.bind.annotation.*;
 
+import jakarta.validation.Valid;
 import java.util.List;
 
 @OperationLog
@@ -31,6 +35,30 @@ public class AdminMetricsController {
     public ApiResponse<MetricsOverviewVO> getOverview() {
         currentUserService.requireSystemAdmin();
         return ApiResponse.success(statisticsService.getOverview());
+    }
+
+    @GetMapping("/models")
+    public ApiResponse<ModelStats> models(@RequestParam(defaultValue = "TODAY") StatsPeriod period) {
+        currentUserService.requireSystemAdmin();
+        return ApiResponse.success(statisticsService.getModelStats(period));
+    }
+
+    @GetMapping("/calls")
+    public ApiResponse<CallLogVO.Page> calls(@Valid @ModelAttribute CallLogQuery query) {
+        currentUserService.requireSystemAdmin();
+        return ApiResponse.success(statisticsService.getCalls(query));
+    }
+
+    @GetMapping("/calls/models")
+    public ApiResponse<List<String>> callModels() {
+        currentUserService.requireSystemAdmin();
+        return ApiResponse.success(statisticsService.getCallModels());
+    }
+
+    @GetMapping("/calls/{requestId}")
+    public ApiResponse<List<CallLogVO>> callChain(@PathVariable Long requestId) {
+        currentUserService.requireSystemAdmin();
+        return ApiResponse.success(statisticsService.getCallChain(requestId));
     }
 
     /** 平台整体统计 */

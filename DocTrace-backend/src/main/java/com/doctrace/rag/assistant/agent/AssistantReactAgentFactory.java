@@ -10,10 +10,9 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import com.alibaba.cloud.ai.graph.agent.hook.hip.HumanInTheLoopHook;
 import com.alibaba.cloud.ai.graph.checkpoint.config.SaverConfig;
 import com.alibaba.cloud.ai.graph.checkpoint.savers.MemorySaver;
-import com.doctrace.rag.assistant.memory.AssistantShortTermMemoryHook;
+import com.doctrace.rag.assistant.memory.AssistantContextManager;
 import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
 import com.doctrace.rag.assistant.model.vo.chat.AssistantClarification;
-import com.doctrace.rag.settings.AiRuntime;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.stereotype.Component;
@@ -38,16 +37,16 @@ public class AssistantReactAgentFactory {
     private static final String ANSWER_ONLY = "__answer_only__";
 
     private final ChatModel chatModel;
-    private final AssistantShortTermMemoryHook assistantShortTermMemoryHook;
+    private final AssistantContextManager contexts;
     private final AssistantKnowledgeBaseTool assistantKnowledgeBaseTool;
 
     public AssistantReactAgentFactory(
             ChatModel chatModel,
-            AssistantShortTermMemoryHook assistantShortTermMemoryHook,
+            AssistantContextManager contexts,
             AssistantKnowledgeBaseTool assistantKnowledgeBaseTool
     ) {
         this.chatModel = chatModel;
-        this.assistantShortTermMemoryHook = assistantShortTermMemoryHook;
+        this.contexts = contexts;
         this.assistantKnowledgeBaseTool = assistantKnowledgeBaseTool;
     }
 
@@ -55,7 +54,7 @@ public class AssistantReactAgentFactory {
      * 创建配置好的 ReactAgent 实例。
      * <p>根据指定的 instruction、工具模式和知识库组 ID 构建 Agent，
      * 两种模式均可提问，网页工具与知识库工具互斥。</p>
-     * <p>Agent 配置了短期记忆 Hook、检查点保存器和递归上限，
+     * <p>Agent 配置了运行级上下文管理、检查点保存器和递归上限，
      * 确保单次调用能完成"模型推理 → 工具执行 → 最终回复"的完整链路。</p>
      *
      * @param instruction  系统提示词，设定 Agent 的角色和行为规范
@@ -67,7 +66,7 @@ public class AssistantReactAgentFactory {
      * @return 构建完成的 ReactAgent 实例
      */
     public ReactAgent createAgent(
-            String instruction,
+            Long userId, Long sessionId, String instruction,
             AssistantToolMode toolMode,
             Long groupId,
             AssistantKnowledgeBaseToolResultHolder resultHolder,
@@ -76,7 +75,7 @@ public class AssistantReactAgentFactory {
     ) {
         com.alibaba.cloud.ai.graph.agent.Builder builder = ReactAgent.builder()
                 .name("assistant_chat_agent")
-                .model(chatModel instanceof AiRuntime live ? live.current().chat() : chatModel)
+                .model(contexts.forRun(chatModel, userId, sessionId, web != null))
                 .instruction(instruction)
                 .compileConfig(CompileConfig.builder()
                         .saverConfig(SaverConfig.builder().register(saver).build())
@@ -87,7 +86,7 @@ public class AssistantReactAgentFactory {
         tools.add(new AskUserTool(confirmed == null ? null : confirmed.answer()));
         boolean kb = toolMode == AssistantToolMode.KB_SEARCH;
         if (kb) {
-            tools.add(assistantKnowledgeBaseTool);
+            tools.add(assistantKnowledgeBaseTool.forRun(chatModel));
             builder.toolContext(Map.of(
                     AssistantKnowledgeBaseTool.GROUP_ID_CONTEXT_KEY, groupId,
                     AssistantKnowledgeBaseTool.RESULT_HOLDER_CONTEXT_KEY, resultHolder));
@@ -96,7 +95,7 @@ public class AssistantReactAgentFactory {
         }
         var callbacks = ToolCallbacks.from(tools.toArray());
         var arguments = new AssistantToolArguments(callbacks, confirmed == null ? null : confirmed.callId());
-        builder.hooks(assistantShortTermMemoryHook, arguments.new BeforeClarification(), review)
+        builder.hooks(arguments.new BeforeClarification(), review)
                 .tools(callbacks)
                 .interceptors(arguments, new ModelInterceptor() {
                     private boolean finalAnswerRequested;

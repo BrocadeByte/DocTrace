@@ -18,11 +18,16 @@ public class LlmCostCalculatorImpl implements LlmCostCalculator {
 
     @Override
     public BigDecimal calculate(String modelName, int promptTokens, int completionTokens) {
-        var rate = pricing.getOrDefault(modelName, pricing.get("*"));
-        return charge(rate.input(), promptTokens).add(charge(rate.output(), completionTokens));
+        return calculate(modelName, promptTokens, completionTokens, null);
     }
 
-    private BigDecimal charge(BigDecimal price, int count) {
-        return price.multiply(BigDecimal.valueOf(count)).movePointLeft(3).setScale(6, RoundingMode.HALF_UP);
+    @Override
+    public BigDecimal calculate(String modelName, int promptTokens, int completionTokens, Integer cached) {
+        var rate = pricing.getOrDefault(modelName, pricing.get("*"));
+        int hits = cached == null || rate.cachedInput() == null ? 0 : Math.clamp(cached, 0, promptTokens);
+        var amount = rate.input().multiply(BigDecimal.valueOf(promptTokens - hits))
+                .add(rate.output().multiply(BigDecimal.valueOf(completionTokens)));
+        if (hits > 0) amount = amount.add(rate.cachedInput().multiply(BigDecimal.valueOf(hits)));
+        return amount.movePointLeft(3).setScale(6, RoundingMode.HALF_UP);
     }
 }

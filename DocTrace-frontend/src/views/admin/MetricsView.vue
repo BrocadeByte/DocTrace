@@ -2,12 +2,15 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import {
   fetchMetricsOverview,
+  fetchModelStats,
+  type ModelStats,
   fetchUserRank,
   fetchGroupRank,
   type Period,
   type MetricsOverview,
   type UsageRankItem,
 } from '@/api/metrics'
+import CallLogPanel from './CallLogPanel.vue'
 import { extractApiError } from '@/api/http'
 
 // ── 时间段选项 ──
@@ -22,6 +25,40 @@ const selectedPeriod = ref<Period>('LAST_7_DAYS')
 
 // ── 数据状态 ──
 const overview = ref<MetricsOverview | null>(null)
+const models = ref<ModelStats>()
+const modelPeriod = ref<Period>('TODAY')
+const modelError = ref('')
+const tabs = ['统计概览', '调用日志', '用户排行'] as const
+const tab = ref<typeof tabs[number]>('统计概览')
+const logUser = ref<UsageRankItem>()
+const logPeriod = ref<Period>('LAST_7_DAYS')
+function showLogs(user?: UsageRankItem, period: Period = selectedPeriod.value) {
+  logUser.value = user
+  logPeriod.value = period
+  tab.value = '调用日志'
+}
+function switchTab(next: typeof tabs[number]) {
+  if (next === tab.value) return
+  if (next === '调用日志') showLogs(undefined, 'LAST_7_DAYS')
+  else tab.value = next
+}
+const amount = (n?: number, unit = '') => n == null ? '—' : formatNumber(n) + unit
+const ms = (n?: number) => amount(n, ' ms')
+const percent = (n?: number) => amount(n, '%')
+
+let generation = 0
+async function loadModels() {
+  const current = ++generation
+  modelError.value = ''
+  models.value = undefined
+  try {
+    const result = await fetchModelStats(modelPeriod.value)
+    if (current === generation) models.value = result
+  } catch (err) {
+    if (current === generation) modelError.value = extractApiError(err, '加载模型统计失败')
+  }
+}
+watch(modelPeriod, loadModels)
 const userRank = ref<UsageRankItem[]>([])
 const groupRank = ref<UsageRankItem[]>([])
 
@@ -152,29 +189,34 @@ async function loadOverview() {
   }
 }
 
+let rankGeneration = 0
+const rankError = ref('')
 async function loadRanks() {
+  const current = ++rankGeneration
+  rankError.value = ''
   loadingRank.value = true
   try {
     const [users, groups] = await Promise.all([
       fetchUserRank(selectedPeriod.value, 10),
       fetchGroupRank(selectedPeriod.value, 10),
     ])
+    if (current !== rankGeneration) return
     userRank.value = users
     groupRank.value = groups
   } catch (err) {
-    errorMsg.value = extractApiError(err, '加载排行数据失败')
+    if (current === rankGeneration) rankError.value = extractApiError(err, '加载排行数据失败')
   } finally {
-    loadingRank.value = false
+    if (current === rankGeneration) loadingRank.value = false
   }
 }
 
-watch(selectedPeriod, () => {
-  loadRanks()
+watch([selectedPeriod, tab], () => {
+  if (tab.value === '用户排行') loadRanks()
 })
 
 onMounted(() => {
+  loadModels()
   loadOverview()
-  loadRanks()
 })
 </script>
 
@@ -183,9 +225,14 @@ onMounted(() => {
     <!-- 页头 -->
     <div class="page-header">
       <h1>使用统计</h1>
-      <p>费用按请求当时的模型费率估算，调整费率不会重算历史费用。AI 助手的 Token 数根据消息和回答长度估算。</p>
+      <p>每轮提问计一次请求，可能触发多次模型调用。概览和排行包含历史估算，费用按请求时的模型费率计算。</p>
     </div>
 
+    <nav class="metrics-tabs" aria-label="使用统计视图">
+      <button v-for="name in tabs" :key="name" :aria-pressed="tab === name" @click="switchTab(name)">{{ name }}</button>
+    </nav>
+    <CallLogPanel v-if="tab === '调用日志'" :user="logUser" :period="logPeriod" />
+    <template v-else-if="tab === '统计概览'">
     <!-- 错误提示 -->
     <div v-if="errorMsg" class="error-banner">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
@@ -207,7 +254,7 @@ onMounted(() => {
             <path d="M13 2L3 14H12L11 22L21 10H12L13 2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
           </svg>
         </div>
-        <div class="kpi-card__label">今日调用次数</div>
+        <div class="kpi-card__label">今日用户请求</div>
         <div class="kpi-card__value">{{ formatNumber(overview.todayRequests) }}</div>
       </div>
       <div class="kpi-card kpi-card--teal">
@@ -236,7 +283,7 @@ onMounted(() => {
             <path d="M22 4L12 14.01L9 11.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </div>
-        <div class="kpi-card__label">今日成功率</div>
+        <div class="kpi-card__label">今日请求成功率</div>
         <div class="kpi-card__value">{{ formatPercent(overview.todaySuccessRate) }}</div>
       </div>
     </div>
@@ -244,10 +291,55 @@ onMounted(() => {
       <p>暂无概览数据</p>
     </div>
 
+    <section class="section-card model-panel">
+      <div class="section-card__header model-head">
+        <h2 class="section-card__title">模型用量与性能</h2>
+        <div class="period-tabs">
+          <button v-for="opt in periodOptions" :key="opt.value" class="period-tab"
+            :class="{ active: modelPeriod === opt.value }" :aria-pressed="modelPeriod === opt.value"
+            @click="modelPeriod = opt.value">{{ opt.label }}</button>
+          <button class="period-tab" @click="loadModels(); loadOverview()">刷新</button>
+        </div>
+      </div>
+      <p v-if="modelError" class="error-banner">{{ modelError }}</p>
+      <p v-else-if="!models" class="model-note">正在加载模型统计…</p>
+      <template v-else>
+        <div class="model-grid">
+          <div><span>模型调用</span><strong>{{ amount(models.calls) }}</strong>
+            <small>成功率 {{ percent(models.successRate) }} · 工具 {{ models.toolCalls }} · 摘要 {{ models.summaryCalls }}</small></div>
+          <div><span>缓存命中率</span><strong>{{ percent(models.cacheRate) }}</strong>
+            <small>命中 {{ amount(models.cachedTokens) }} / 可统计输入 {{ amount(models.cacheInputTokens) }}</small></div>
+          <div><span>平均首 Token 延迟</span><strong>{{ ms(models.firstTokenMs) }}</strong>
+            <small>P95 {{ ms(models.p95FirstTokenMs) }} · {{ models.timedCalls }} 次流式调用</small></div>
+          <div><span>生成速度</span><strong>{{ amount(models.tokensPerSecond, ' T/s') }}</strong>
+            <small>含推理输出 · {{ models.speedSamples }} 次有效采样</small></div>
+        </div>
+        <dl class="model-data">
+          <div><dt>模型返回 Token</dt><dd>{{ amount(models.totalTokens) }}</dd></div>
+          <div><dt>输入</dt><dd>{{ amount(models.inputTokens) }}</dd></div>
+          <div><dt>输出</dt><dd>{{ amount(models.outputTokens) }}</dd></div>
+          <div><dt>其中推理</dt><dd>{{ amount(models.reasoningTokens) }}</dd></div>
+          <div><dt>平均首正文</dt><dd>{{ ms(models.firstTextMs) }}</dd></div>
+          <div><dt>用户等待首段正文</dt><dd>{{ ms(models.firstReplyMs) }}</dd></div>
+          <div><dt>平均调用耗时</dt><dd>{{ ms(models.durationMs) }}</dd></div>
+          <div><dt>P95 调用耗时</dt><dd>{{ ms(models.p95DurationMs) }}</dd></div>
+        </dl>
+        <p class="model-note">
+          {{ amount(models.requests) }} 次用户请求中，{{ amount(models.legacyRequests) }} 次历史请求没有调用明细，历史估算 {{ amount(models.estimatedTokens) }} Token。
+          {{ models.missingUsage }} 次模型调用缺少用量。未提供或不适用的指标显示为「—」。
+        </p>
+        <p class="model-note">
+          上下文压缩 {{ models.compactions }} 次<template v-if="models.beforeTokens">，累计估算 {{ amount(models.beforeTokens) }} → {{ amount(models.afterTokens) }} Token，减少 {{ formatPercent((1 - models.afterTokens / models.beforeTokens) * 100) }}</template>。
+          首 Token 包括推理或工具内容，首正文仅计算文本。速度按有效流式输出 Token 总数除以首 Token 后的累计生成秒数计算。
+        </p>
+        <button class="link-action open-logs" @click="showLogs(undefined, modelPeriod)">查看调用日志 →</button>
+      </template>
+    </section>
+
     <!-- ── 趋势图（SVG 面积折线图） ── -->
     <div class="section-card">
       <div class="section-card__header">
-        <h2 class="section-card__title">调用趋势</h2>
+        <h2 class="section-card__title">请求与用量趋势</h2>
         <span class="section-card__hint">近30天概览数据</span>
       </div>
 
@@ -256,7 +348,7 @@ onMounted(() => {
         <div class="trend-legend">
           <span class="trend-legend__item">
             <span class="trend-legend__dot trend-legend__dot--blue" />
-            调用量
+            请求量
           </span>
           <span class="trend-legend__item">
             <span class="trend-legend__dot trend-legend__dot--teal" />
@@ -332,12 +424,14 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- ── 排行区域 ── -->
-    <div class="rank-grid">
+    </template>
+    <div v-else class="rank-grid">
+      <div v-if="rankError" class="error-banner">{{ rankError }}</div>
       <!-- 用户排行 -->
       <div class="section-card">
         <div class="section-card__header">
-          <h2 class="section-card__title">用户排行</h2>
+          <h2 class="section-card__title">用户排行 · 前 10 名</h2>
+          <button class="link-action" @click="loadRanks">刷新</button>
         </div>
 
         <div class="period-tabs">
@@ -360,9 +454,12 @@ onMounted(() => {
             <tr>
               <th class="rank-num-col">#</th>
               <th>用户</th>
-              <th class="num-col">调用次数</th>
+              <th class="num-col">请求次数</th>
+              <th class="num-col">模型调用</th>
               <th class="num-col">Token</th>
+              <th class="num-col">缓存命中率</th>
               <th class="num-col">预估费用</th>
+              <th class="num-col">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -375,12 +472,15 @@ onMounted(() => {
                   <span class="user-chip__avatar" :style="{ background: getAvatarColor(idx) }">
                     {{ getInitial(item.name) }}
                   </span>
-                  <span class="user-chip__name">{{ item.name }}</span>
+                  <span class="user-chip__name">{{ item.name }}<small>{{ item.userCode || '#' + item.id }}</small></span>
                 </div>
               </td>
               <td class="num-col">{{ formatNumber(item.totalRequests) }}</td>
+              <td class="num-col">{{ amount(item.calls) }}</td>
               <td class="num-col">{{ formatNumber(item.totalTokens) }}</td>
-              <td class="num-col num-col--cost">{{ formatCost(item.totalCost) }}</td>
+              <td class="num-col">{{ percent(item.cacheRate) }}</td>
+              <td class="num-col num-col--cost">¥{{ item.totalCost.toFixed(6) }}</td>
+              <td class="num-col"><button class="link-action" @click="showLogs(item)">查看日志</button></td>
             </tr>
           </tbody>
         </table>
@@ -392,19 +492,8 @@ onMounted(() => {
       <!-- 群组排行 -->
       <div class="section-card">
         <div class="section-card__header">
-          <h2 class="section-card__title">群组排行</h2>
-        </div>
-
-        <div class="period-tabs">
-          <button
-            v-for="opt in periodOptions"
-            :key="opt.value"
-            class="period-tab"
-            :class="{ active: selectedPeriod === opt.value }"
-            @click="selectedPeriod = opt.value"
-          >
-            {{ opt.label }}
-          </button>
+          <h2 class="section-card__title">群组排行 · 前 10 名</h2>
+          <span class="section-card__hint">{{ periodOptions.find(opt => opt.value === selectedPeriod)?.label }}</span>
         </div>
 
         <div v-if="loadingRank" class="loading-inline">
@@ -415,7 +504,7 @@ onMounted(() => {
             <tr>
               <th class="rank-num-col">#</th>
               <th>群组</th>
-              <th class="num-col">调用次数</th>
+              <th class="num-col">请求次数</th>
               <th class="num-col">Token</th>
               <th class="num-col">预估费用</th>
             </tr>
@@ -428,7 +517,7 @@ onMounted(() => {
               <td class="name-col">{{ item.name }}</td>
               <td class="num-col">{{ formatNumber(item.totalRequests) }}</td>
               <td class="num-col">{{ formatNumber(item.totalTokens) }}</td>
-              <td class="num-col num-col--cost">{{ formatCost(item.totalCost) }}</td>
+              <td class="num-col num-col--cost">¥{{ item.totalCost.toFixed(6) }}</td>
             </tr>
           </tbody>
         </table>
@@ -718,8 +807,7 @@ onMounted(() => {
 /* ── 排行区域 ── */
 .rank-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* ── 排行表格 ── */
@@ -872,5 +960,35 @@ onMounted(() => {
   .section-card {
     padding: 20px 18px;
   }
+}
+
+.model-panel { min-width: 0; font-variant-numeric: tabular-nums; }
+.model-head { flex-wrap: wrap; gap: 12px; }
+.model-head .period-tabs { margin: 0; flex-wrap: wrap; }
+.model-grid, .model-data { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.model-grid > div { background: var(--surface-muted); padding: 16px; border-radius: 12px; }
+.model-grid span, .model-data dt { color: var(--text-secondary); font-size: 13px; }
+.model-grid strong { display: block; margin-top: 6px; font-size: clamp(20px, 1.65vw, 26px); color: var(--text-primary); }
+.model-data { padding: 4px 16px; margin: 20px 0; }
+.model-data dd { margin: 5px 0 0; font-size: 16px; color: var(--text-primary); font-weight: 600; }
+.model-note, .model-panel small { display: block; margin: 5px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-secondary); }
+.metrics-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--border-default); margin: -12px 0 22px; }
+.metrics-tabs button, .link-action { background: none; border: 0; cursor: pointer; color: var(--brand-primary-dark); font: inherit; font-weight: 600; }
+.metrics-tabs button { padding: 12px 2px; border-bottom: 3px solid transparent; color: var(--text-secondary); font-size: 15px; }
+.metrics-tabs button[aria-pressed=true] { color: var(--brand-primary); border-color: currentColor; }
+.link-action { font-size: 13px; padding: 0; }
+.link-action:hover { text-decoration: underline; }
+.open-logs { margin-top: 16px; }
+.rank-grid .section-card { min-width: 0; overflow-x: auto; }
+.rank-table .num-col { text-align: right; }
+.rank-table .name-col { max-width: 220px; }
+.user-chip__name small { display: block; color: var(--text-secondary); font-weight: 400; margin-top: 3px; }
+@media (max-width: 1100px) {
+  .model-grid, .model-data { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+}
+@media (max-width: 540px) {
+  .model-grid > div { padding: 10px; }
+  .model-grid strong { font-size: 17px; }
+  .model-data { padding: 0; }
 }
 </style>

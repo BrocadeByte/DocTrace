@@ -2,7 +2,6 @@ package com.doctrace.rag.assistant.generation;
 
 import com.doctrace.rag.assistant.agent.AssistantAgentFacade;
 import com.doctrace.rag.assistant.mapper.AssistantMessageMapper;
-import com.doctrace.rag.assistant.memory.AssistantShortTermMemoryMaintenanceService;
 import com.doctrace.rag.assistant.model.enums.AssistantToolMode;
 import com.doctrace.rag.assistant.model.vo.chat.*;
 import com.doctrace.rag.assistant.service.AssistantService;
@@ -34,7 +33,6 @@ public class AssistantGenerationManager {
     private final AssistantService service;
     private final AssistantMessageMapper messages;
     private final AssistantAgentFacade agent;
-    private final AssistantShortTermMemoryMaintenanceService memory;
     private final ConcurrentMap<Long,Integer> counts = new ConcurrentHashMap<>();
 
     @Value("${doctrace.assistant.generation.max-concurrent-per-user:3}") private int limit;
@@ -44,11 +42,10 @@ public class AssistantGenerationManager {
     @Value("${doctrace.assistant.generation.max-duration:10m}") private Duration timeout;
 
     public AssistantGenerationManager(AssistantService service, AssistantMessageMapper messages,
-                                      AssistantAgentFacade agent, AssistantShortTermMemoryMaintenanceService memory) {
+                                      AssistantAgentFacade agent) {
         this.service = service;
         this.messages = messages;
         this.agent = agent;
-        this.memory = memory;
     }
 
     // 先占并发名额，再进入短事务。事务提交后才向客户端公布任务。
@@ -108,28 +105,22 @@ public class AssistantGenerationManager {
         var c = task.context;
         var r = c.request();
         boolean ok = false;
-        String error = null;
-        String reply = null;
         try {
             var result = agent.execute(c.user(), r, c.confirmation(), task::append, task.cancel.asMono(), task::progress);
-            reply = result.reply();
+            String reply = result.reply();
             var response = new AssistantChatResponse(r.sessionId(), c.messageId(), reply, r.toolMode(),
                     r.groupId(), result.citations(), result.clarification(), result.webCitations());
             ok = finish(task, "COMPLETED", response, null);
             if (!ok) throw new BusinessException("生成已结束");
-            if (result.clarification() == null) {
-                try { memory.maintainAfterResponse(r.sessionId(), r.toolMode(), r.groupId(), c.messageId()); }
-                catch (Exception e) { log.warn("摘要维护失败 {}", c.runId(), e); }
-            }
             return response;
         } catch (RuntimeException ex) {
-            error = ex instanceof BusinessException ? ex.getMessage() : "生成失败，请重试";
+            String error = ex instanceof BusinessException ? ex.getMessage() : "生成失败，请重试";
             finish(task, "FAILED", null, error);
             throw ex;
         } finally {
             service.recordUsage(c.user(), r.groupId(), r.sessionId(),
                     stream ? LlmEndpoint.ASSISTANT_CHAT_STREAM : LlmEndpoint.ASSISTANT_CHAT,
-                    r.message(), ok ? reply : task.content(), task.started, ok, error);
+                    task.metrics, ok);
         }
     }
 
@@ -150,7 +141,7 @@ public class AssistantGenerationManager {
                             "webCitations", response == null ? List.of() : response.webCitations());
                 } else if (payload == null && r.toolMode() == AssistantToolMode.KB_SEARCH
                         && response != null && !response.citations().isEmpty()) {
-                    payload = Map.of("citations", response.citations());
+                    payload = Map.of("citationVersion", 2, "citations", response.citations());
                 }
                 service.finish(c, status, text, error, payload);
             } catch (RuntimeException ex) {

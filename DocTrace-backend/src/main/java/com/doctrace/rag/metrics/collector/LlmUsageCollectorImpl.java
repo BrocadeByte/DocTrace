@@ -8,6 +8,10 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
 
 @Service
 @Slf4j
@@ -15,8 +19,28 @@ public class LlmUsageCollectorImpl implements LlmUsageCollector {
 
     private final LlmUsageRecordMapper llmUsageRecordMapper;
 
-    public LlmUsageCollectorImpl(LlmUsageRecordMapper llmUsageRecordMapper) {
+    private final JdbcTemplate db;
+    private final ObjectMapper json;
+    private final TransactionTemplate transaction;
+
+    public LlmUsageCollectorImpl(LlmUsageRecordMapper llmUsageRecordMapper, JdbcTemplate db,
+                                 ObjectMapper json, PlatformTransactionManager manager) {
         this.llmUsageRecordMapper = llmUsageRecordMapper;
+        this.db = db;
+        this.json = json;
+        transaction = new TransactionTemplate(manager);
+        // 独立明细表让已有请求、费用、排行和历史估算保持原口径。
+        try {
+            db.execute("""
+                    CREATE TABLE IF NOT EXISTS llm_usage_details (
+                        record_id bigint PRIMARY KEY REFERENCES llm_usage_records(id) ON DELETE CASCADE,
+                        first_reply_us bigint, compactions int NOT NULL,
+                        before_tokens bigint NOT NULL, after_tokens bigint NOT NULL,
+                        calls jsonb NOT NULL)
+                    """);
+        } catch (RuntimeException e) {
+            log.error("无法初始化用量明细表，请检查数据库权限", e);
+        }
     }
 
     @Async
@@ -24,7 +48,16 @@ public class LlmUsageCollectorImpl implements LlmUsageCollector {
     public void record(LlmUsageRecordDTO record) {
         try {
             LlmUsageRecordEntity entity = toEntity(record);
-            llmUsageRecordMapper.insert(entity);
+            var details = record.getDetails();
+            var calls = details == null ? null : json.writeValueAsString(details.calls());
+            transaction.executeWithoutResult(status -> {
+                llmUsageRecordMapper.insert(entity);
+                if (details != null) db.update("""
+                        INSERT INTO llm_usage_details(record_id,first_reply_us,compactions,before_tokens,after_tokens,calls)
+                        VALUES (?,?,?,?,?,?::jsonb)
+                        """, entity.getId(), details.firstReplyUs(), details.compactions(),
+                        details.beforeTokens(), details.afterTokens(), calls);
+            });
             log.debug("LLM 用量记录已保存: module={}, endpoint={}, totalTokens={}",
                     entity.getModule(), entity.getEndpoint(), entity.getTotalTokens());
         } catch (Exception e) {

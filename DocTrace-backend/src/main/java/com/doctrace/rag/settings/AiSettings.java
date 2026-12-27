@@ -1,5 +1,6 @@
 package com.doctrace.rag.settings;
 
+import com.doctrace.rag.assistant.memory.ContextBudget;
 import com.doctrace.rag.common.exception.BusinessException;
 import com.doctrace.rag.engine.web.WebSearchProperties;
 import org.springframework.core.env.Environment;
@@ -10,18 +11,39 @@ import java.util.*;
 /** 不包含任何向量模型设置。管理接口仅返回脱敏后的 View。 */
 public final class AiSettings {
     private AiSettings() {}
-    public enum Section { CHAT, WEB, VISION, PRICING }
+    public enum Section { CHAT, WEB, VISION, PRICING, CONTEXT }
     public enum Action { TEST, SAVE, RESET }
-    public record Rate(String model, BigDecimal input, BigDecimal output) {}
+    public record Rate(String model, BigDecimal input, BigDecimal output, BigDecimal cachedInput) {
+        public Rate(String model, BigDecimal input, BigDecimal output) { this(model, input, output, null); }
+    }
+    public sealed interface Config permits Spec, ContextSpec {}
+    public record ContextSpec(Integer window, Integer outputReserve, Integer headroom, Double thresholdRatio,
+                              Integer maxTokens, Integer retainTokens, Integer summaryTokens) implements Config {
+        static ContextSpec of(ContextBudget budget) {
+            return new ContextSpec(budget.window(), budget.output(), budget.headroom(), budget.ratio(),
+                    budget.maxTokens(), budget.retain(), budget.summary());
+        }
+
+        ContextBudget budget() {
+            check(window != null && outputReserve != null && headroom != null && thresholdRatio != null
+                    && maxTokens != null && retainTokens != null && summaryTokens != null, "请完整填写上下文参数");
+            try {
+                return new ContextBudget(window, outputReserve, headroom, thresholdRatio, maxTokens, retainTokens, summaryTokens);
+            } catch (IllegalArgumentException ex) {
+                throw new BusinessException(ex.getMessage());
+            }
+        }
+    }
     public record Spec(String provider, String url, String model, Double temperature, boolean enabled,
-                       String fetchUrl, String key, List<Rate> rates) {
+                       String fetchUrl, String key, List<Rate> rates) implements Config {
         @Override public String toString() { return "Spec[redacted]"; }
         boolean hasKey() { return key != null && !key.isBlank(); }
         Spec masked() { return new Spec(provider, url, model, temperature, enabled, fetchUrl, null, rates); }
     }
-    public record Entry(long revision, Spec value) {}
-    public record View(long revision, boolean overridden, boolean hasKey, Spec config) {}
-    public record Request(long revision, Spec config) {}
+    public record Entry(long revision, Config value) {}
+    public record View(long revision, boolean overridden, boolean hasKey, Config config) {}
+    public record Request(long revision, Spec config, Integer modelWindow) {}
+    public record ContextRequest(long revision, ContextSpec config, Long chatRevision) {}
     public record Response(boolean writable, Map<Section, View> sections) {}
 
     private static Rate rate(String name, String input, String output) {
@@ -61,7 +83,7 @@ public final class AiSettings {
         for (var row : rows) {
             check(row != null && row.model() != null && !row.model().isBlank() && row.model().length() <= 64
                     && row.model().equals(row.model().strip()) && names.add(row.model()), "费率模型名为空、过长或重复");
-            for (var price : new BigDecimal[]{row.input(), row.output()})
+            for (var price : new BigDecimal[]{row.input(), row.output(), row.cachedInput() == null ? row.input() : row.cachedInput()})
                 check(price != null && price.signum() >= 0 && price.scale() <= 8 && price.scale() >= -4
                         && price.compareTo(BigDecimal.valueOf(10000)) <= 0, "费率需在 0 到 10000 之间，最多 8 位小数");
         }

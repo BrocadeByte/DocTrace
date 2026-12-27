@@ -79,14 +79,12 @@ public class AssistantAgentFacade {
         var config = assistantRunnableConfigFactory.create(userId, session, mode, group, run);
         var saver = new MemorySaver();
         var holder = new AssistantKnowledgeBaseToolResultHolder();
+        var sources = new AssistantEvidence(delta);
         var web = request.webSearchEnabled() && mode == AssistantToolMode.CHAT
                 ? webSearch.newRound(confirmed == null ? request.message() : confirmed.originalQuestion() + " " + confirmed.answer(), progress)
                 : null;
-        if (web != null) {
-            config = RunnableConfig.builder(config).addMetadata("webEnabled", true).build();
-        }
         String instruction = assistantPromptContextBuilder.buildChatInstruction(session, mode, web != null);
-        ReactAgent agent = assistantReactAgentFactory.createAgent(instruction, mode, group, holder, saver,
+        ReactAgent agent = assistantReactAgentFactory.createAgent(userId, session, instruction, mode, group, holder, saver,
                 confirmed, web);
         try {
             if (confirmed != null) {
@@ -99,7 +97,8 @@ public class AssistantAgentFacade {
                         : agent.invokeAndGetOutput(Map.of(), config)).orElseThrow();
             } else {
                 var stream = confirmed == null ? agent.stream(request.message(), config) : agent.stream(Map.of(), config);
-                output = stream.takeUntilOther(cancel).doOnNext(item -> handleStreamingOutput(item, delta, reply)).blockLast();
+                Consumer<String> visible = mode == AssistantToolMode.KB_SEARCH ? sources : delta;
+                output = stream.takeUntilOther(cancel).doOnNext(item -> handleStreamingOutput(item, visible, reply)).blockLast();
             }
             // 工具层已截断模型循环，鉴权异常仍需交给上层处理，不能伪装成空结果。
             if (holder.failure() instanceof ForbiddenException forbidden) throw forbidden;
@@ -126,8 +125,13 @@ public class AssistantAgentFacade {
             if (reply.toString().isBlank()) {
                 throw new BusinessException("助手返回内容为空");
             }
-            String text = holder.notice() + reply.toString().strip();
-            return new AssistantAgentResult(text, holder.currentCitations(), null,
+            if (mode == AssistantToolMode.KB_SEARCH) {
+                var verified = sources.resolve(reply.toString(), holder.evidences());
+                if (verified.text().isBlank()) throw new BusinessException("助手返回内容为空");
+                return new AssistantAgentResult(holder.notice() + verified.text(), verified.citations());
+            }
+            String text = reply.toString().strip();
+            return new AssistantAgentResult(text, List.of(), null,
                     web == null ? List.of() : web.citations(text));
         } catch (BusinessException | ForbiddenException | UnauthorizedException ex) {
             throw ex;
@@ -145,9 +149,7 @@ public class AssistantAgentFacade {
                 .addToolFeedback(ToolFeedback.builder().id(confirmed.callId()).name(AskUserTool.NAME)
                         .result(ToolFeedback.FeedbackResult.APPROVED).build())
                 .build();
-        var resume = RunnableConfig.builder(config).addHumanFeedback(feedback);
-        resume.addMetadata("confirmedQuestion", confirmed.answer());
-        return resume.build();
+        return RunnableConfig.builder(config).addHumanFeedback(feedback).build();
     }
 
     private AssistantAgentResult interrupt(InterruptionMetadata pause, UUID run, String original,
