@@ -2,14 +2,20 @@ package com.doctrace.rag.assistant.model.vo.chat;
 
 import com.doctrace.rag.common.exception.BusinessException;
 
+import com.doctrace.rag.schedule.ScheduleService.Change;
 import java.util.List;
 import java.util.UUID;
 
 /** 只保存可展示的提问与恢复标识，图状态由 PostgresSaver 保存。 */
 public record AssistantClarification(
         UUID runId, String callId, String originalQuestion, Question prompt, Status status, String answer,
-        boolean webSearchEnabled
+        boolean webSearchEnabled, Change schedule
 ) {
+    public AssistantClarification(UUID runId, String callId, String originalQuestion, Question prompt,
+                                  Status status, String answer, boolean webSearchEnabled) {
+        this(runId, callId, originalQuestion, prompt, status, answer, webSearchEnabled, null);
+    }
+
     public AssistantClarification(UUID runId, String callId, String originalQuestion, Question prompt,
                                   Status status, String answer) {
         this(runId, callId, originalQuestion, prompt, status, answer, false);
@@ -42,6 +48,6 @@ public record AssistantClarification(
 
     public AssistantClarification resolve(String response) {
         return new AssistantClarification(runId, callId, originalQuestion, prompt,
-                response == null ? Status.CANCELLED : Status.ANSWERED, response, webSearchEnabled);
+                response == null ? Status.CANCELLED : Status.ANSWERED, response, webSearchEnabled, schedule);
     }
 }

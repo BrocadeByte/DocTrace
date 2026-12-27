@@ -3,6 +3,7 @@ import { ref, computed, nextTick, watch } from 'vue'
 import type { AssistantToolMode } from '@/types/assistant'
 import type { VisibleGroup } from '@/stores/app'
 import ModeSwitcher from './ModeSwitcher.vue'
+import GroupSelect from './GroupSelect.vue'
 
 const props = defineProps<{
   disabled: boolean
@@ -101,12 +102,7 @@ defineExpose({ focus, setText })
               <path d="M3 5v7c0 1.7 4 3 9 3s9-1.3 9-3V5" />
               <path d="M3 12v7c0 1.7 4 3 9 3s9-1.3 9-3v-7" />
             </svg>
-            <select v-model="groupValue" :disabled="disabled" class="acx__kb-select" aria-label="选择知识库" :class="{ 'is-empty': selectedGroupId === null }">
-              <option :value="null" disabled>选择知识库…</option>
-              <option v-for="g in groups" :key="g.groupId" :value="g.groupId">
-                {{ g.groupName }} · {{ g.relation === 'OWNER' ? '管理员' : '成员' }}
-              </option>
-            </select>
+            <GroupSelect v-model="groupValue" :groups="groups" :disabled="disabled" class="acx__kb-select" />
           </div>
 
           <div class="acx__spacer" />

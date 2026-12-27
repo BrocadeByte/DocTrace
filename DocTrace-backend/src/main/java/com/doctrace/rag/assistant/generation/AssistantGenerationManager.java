@@ -75,6 +75,11 @@ public class AssistantGenerationManager {
         return generate(begin(prepare), false);
     }
 
+    public void scheduled(Supplier<GenerationContext> prepare) {
+        var task = begin(prepare);
+        service.withModels(task.models, () -> generateBound(task, false, true));
+    }
+
     public SseEmitter start(Supplier<GenerationContext> prepare) {
         var auth = UserContext.get();
         var task = begin(prepare);
@@ -98,15 +103,17 @@ public class AssistantGenerationManager {
     }
 
     private AssistantChatResponse generate(GenerationTask task, boolean stream) {
-        return service.withModels(task.models, () -> generateBound(task, stream));
+        return service.withModels(task.models, () -> generateBound(task, stream, false));
     }
 
-    private AssistantChatResponse generateBound(GenerationTask task, boolean stream) {
+    private AssistantChatResponse generateBound(GenerationTask task, boolean stream, boolean scheduled) {
         var c = task.context;
         var r = c.request();
         boolean ok = false;
         try {
-            var result = agent.execute(c.user(), r, c.confirmation(), task::append, task.cancel.asMono(), task::progress);
+            var result = scheduled
+                    ? agent.execute(c.user(), r, null, task::append, task.cancel.asMono(), task::progress, true)
+                    : agent.execute(c.user(), r, c.confirmation(), task::append, task.cancel.asMono(), task::progress);
             String reply = result.reply();
             var response = new AssistantChatResponse(r.sessionId(), c.messageId(), reply, r.toolMode(),
                     r.groupId(), result.citations(), result.clarification(), result.webCitations());

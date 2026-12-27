@@ -71,11 +71,14 @@ public class AssistantReactAgentFactory {
             Long groupId,
             AssistantKnowledgeBaseToolResultHolder resultHolder,
             MemorySaver saver,
-            AssistantClarification confirmed, WebTools web
+            AssistantClarification confirmed, WebTools web, AssistantScheduleTool schedules, boolean scheduled,
+            AssistantReplyGuard guard
     ) {
+        var model = scheduled ? contexts.forSchedule(chatModel, sessionId)
+                : contexts.forRun(chatModel, userId, sessionId, web != null);
         com.alibaba.cloud.ai.graph.agent.Builder builder = ReactAgent.builder()
                 .name("assistant_chat_agent")
-                .model(contexts.forRun(chatModel, userId, sessionId, web != null))
+                .model(model)
                 .instruction(instruction)
                 .compileConfig(CompileConfig.builder()
                         .saverConfig(SaverConfig.builder().register(saver).build())
@@ -83,7 +86,8 @@ public class AssistantReactAgentFactory {
                         .build());
         var review = HumanInTheLoopHook.builder().approvalOn(AskUserTool.NAME, "请补充信息").build();
         var tools = new ArrayList<Object>();
-        tools.add(new AskUserTool(confirmed == null ? null : confirmed.answer()));
+        if (!scheduled) tools.add(new AskUserTool(confirmed == null ? null : confirmed.answer()));
+        if (schedules != null) tools.add(schedules);
         boolean kb = toolMode == AssistantToolMode.KB_SEARCH;
         if (kb) {
             tools.add(assistantKnowledgeBaseTool.forRun(chatModel));
@@ -95,9 +99,9 @@ public class AssistantReactAgentFactory {
         }
         var callbacks = ToolCallbacks.from(tools.toArray());
         var arguments = new AssistantToolArguments(callbacks, confirmed == null ? null : confirmed.callId());
-        builder.hooks(arguments.new BeforeClarification(), review)
-                .tools(callbacks)
-                .interceptors(arguments, new ModelInterceptor() {
+        if (!scheduled) builder.hooks(arguments.new BeforeClarification(), review);
+        if (callbacks.length > 0) builder.tools(callbacks);
+        builder.interceptors(arguments, new ModelInterceptor() {
                     private boolean finalAnswerRequested;
 
                     @Override
@@ -105,20 +109,28 @@ public class AssistantReactAgentFactory {
 
                     @Override
                     public ModelResponse interceptModel(ModelRequest request, ModelCallHandler next) {
+                        if (schedules != null && schedules.pending() != null)
+                            return ModelResponse.of(new AssistantMessage("请确认定时任务"));
                         String message = resultHolder.terminalMessage();
                         if (message != null) return ModelResponse.of(new AssistantMessage(message));
-                        if (AssistantToolArguments.correctionExhausted(request.getMessages())) {
+                        guard.remember(model, request);
+                        boolean exhausted = web != null && web.started() && !web.canSearch();
+                        if (exhausted || AssistantToolArguments.correctionExhausted(request.getMessages())) {
                             boolean hasEvidence = resultHolder.hasEvidence() || (web != null && web.hasSources());
-                            if (!hasEvidence || finalAnswerRequested) {
+                            if ((!exhausted && !hasEvidence) || finalAnswerRequested) {
                                 return ModelResponse.of(new AssistantMessage(INVALID_ARGUMENTS_REPLY));
                             }
                             finalAnswerRequested = true;
-                            return next.call(ModelRequest.builder(request).tools(List.of(ANSWER_ONLY)).build());
+                            return next.call(ModelRequest.builder(request)
+                                    .systemMessage(AssistantReplyGuard.answerOnly(request.getSystemMessage()))
+                                    .tools(List.of(ANSWER_ONLY)).build());
                         }
                         // 成功后只让模型整理知识库证据。网页检索开始后不再接受澄清，避免正文进入快照。
                         var allowed = new ArrayList<String>();
-                        if (confirmed == null && !resultHolder.started() && (web == null || !web.started()))
-                            allowed.add(AskUserTool.NAME);
+                        if (!scheduled && !resultHolder.started() && (web == null || !web.started())) {
+                            if (confirmed == null) allowed.add(AskUserTool.NAME);
+                            if (schedules != null) allowed.addAll(AssistantScheduleTool.NAMES);
+                        }
                         if (kb && !resultHolder.started()) allowed.add(AssistantKnowledgeBaseTool.TOOL_NAME);
                         if (!kb && web != null) {
                             if (web.canSearch()) allowed.add("webSearch");

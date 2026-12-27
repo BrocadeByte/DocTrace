@@ -35,6 +35,17 @@
         )
     </insert>
 
+    <!-- 任务历史即使改绑或删除任务，也按当次执行的小组校验。 -->
+    <sql id="readableSchedule">
+        and not exists (
+            select 1 from assistant_schedule_runs r
+            where r.session_id=s.id and r.group_id is not null and not exists (
+                select 1 from group_memberships gm join groups g on g.id=gm.group_id
+                where gm.user_id=s.user_id and gm.group_id=r.group_id and g.status='ACTIVE'
+            )
+        )
+    </sql>
+
     <select id="selectByUserIdOrderByLastMessageAtDesc" resultMap="assistantSessionEntityMap">
         select s.*, exists (
             select 1 from assistant_messages m where m.session_id=s.id and m.role='ASSISTANT' and m.status='GENERATING'
@@ -42,6 +53,7 @@
         from assistant_sessions s
         where user_id = #{userId}
           and status &lt;&gt; 'DELETED'
+        <include refid="readableSchedule"/>
         order by last_message_at desc nulls last, id desc
     </select>
 
@@ -53,10 +65,11 @@
                last_message_at,
                created_at,
                updated_at
-        from assistant_sessions
+        from assistant_sessions s
         where id = #{sessionId}
           and user_id = #{userId}
           and status &lt;&gt; 'DELETED'
+        <include refid="readableSchedule"/>
     </select>
 
     <update id="updateLastMessageAt">

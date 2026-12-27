@@ -36,21 +36,23 @@
 
     <!-- 摘要与游标同时提交。并发首次写入也必须检测冲突。 -->
     <insert id="insertCheckpoint">
+        <bind name="appTime" value="@java.time.LocalDateTime@now()"/>
         insert into assistant_session_contexts
           (session_id, compact_summary, compact_summary_base_message_id,
            compact_summary_range_end_message_id, context_version, updated_at)
         values (#{sessionId}, #{compactSummary}, #{compactSummaryBaseMessageId},
-                #{compactSummaryRangeEndMessageId}, #{contextVersion}, now())
+                #{compactSummaryRangeEndMessageId}, #{contextVersion}, #{appTime})
         on conflict (session_id) do nothing
     </insert>
 
     <update id="updateCheckpoint">
+        <bind name="appTime" value="@java.time.LocalDateTime@now()"/>
         update assistant_session_contexts
         set compact_summary = #{context.compactSummary},
             compact_summary_base_message_id = #{context.compactSummaryBaseMessageId},
             compact_summary_range_end_message_id = #{context.compactSummaryRangeEndMessageId},
             context_version = context_version + 1,
-            updated_at = now()
+            updated_at = #{appTime}
         where session_id = #{context.sessionId} and context_version = #{expectedVersion}
     </update>
 

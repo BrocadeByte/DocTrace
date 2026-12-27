@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted, onUnmounted } from 'vue'
+import { schedules } from '@/api/schedule'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
@@ -54,8 +55,32 @@ function onDocumentClick(e: MouseEvent) {
 onMounted(() => document.addEventListener('click', onDocumentClick))
 onUnmounted(() => document.removeEventListener('click', onDocumentClick))
 
+// 在当前页面管理定时任务，保留会话和未提交的内容。
+const SchedulePanel = defineAsyncComponent(() => import('@/views/assistant/components/SchedulePanel.vue'))
+const scheduleOpen = ref(false)
+const unread = ref(0)
+let unreadTimer: number | undefined
+
+async function refreshUnread() {
+  if (document.hidden || scheduleOpen.value || authStore.currentUser?.systemRole !== 'USER') return
+  try {
+    const count = await schedules.unread()
+    if (!scheduleOpen.value) unread.value = count
+  } catch (err) {
+    console.warn('未能获取定时任务未读数', err)
+  }
+}
+
+onMounted(() => {
+  if (authStore.currentUser?.systemRole !== 'USER') return
+  void refreshUnread()
+  unreadTimer = window.setInterval(refreshUnread, 5000)
+})
+onUnmounted(() => window.clearInterval(unreadTimer))
+
 // ── 当前激活菜单 ──
 const activeMenu = computed(() => {
+  if (scheduleOpen.value) return 'schedules'
   const path = route.path
   if (path.startsWith('/app/documents')) return 'documents'
   if (path.startsWith('/app/qa')) return 'qa'
@@ -89,6 +114,13 @@ const allMenuItems = [
     label: 'AI 助手',
     icon: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5"/><path d="M8.5 12C8.5 10.067 10.067 8.5 12 8.5C13.933 8.5 15.5 10.067 15.5 12C15.5 13.933 13.933 15.5 12 15.5C10.067 15.5 8.5 13.933 8.5 12Z" stroke="currentColor" stroke-width="1.5"/><path d="M18.5 8.5L20 7M5.5 8.5L4 7M18.5 15.5L20 17M5.5 15.5L4 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
     path: '/app/assistant',
+    roles: ['USER'] as const,
+  },
+  {
+    key: 'schedules',
+    label: '定时任务',
+    icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    path: null,
     roles: ['USER'] as const,
   },
   {
@@ -146,9 +178,10 @@ const bottomItems = computed(() =>
   }),
 )
 
-function navigateTo(path: string) {
+function navigateTo(path: string | null) {
   if (mobileNav.matches) sidebarCollapsed.value = true
-  router.push(path)
+  if (path === null) scheduleOpen.value = true
+  else router.push(path)
 }
 </script>
 
@@ -186,14 +219,16 @@ function navigateTo(path: string) {
           :key="item.key"
           class="nav-item"
           :class="{ active: activeMenu === item.key }"
-          :aria-label="item.label"
-          :aria-current="activeMenu === item.key ? 'page' : undefined"
+          :aria-label="item.key === 'schedules' && unread ? item.label + '，' + unread + ' 条未读' : item.label"
+          :aria-haspopup="item.key === 'schedules' ? 'dialog' : undefined"
+          :aria-current="item.path && activeMenu === item.key ? 'page' : undefined"
           :title="sidebarCollapsed ? item.label : undefined"
           @click="navigateTo(item.path)"
         >
           <span class="nav-item__bar" />
           <span class="nav-icon" v-html="item.icon" />
           <span v-show="!sidebarCollapsed" class="nav-label">{{ item.label }}</span>
+          <span v-if="item.key === 'schedules' && unread" class="nav-unread">{{ unread > 99 ? '99+' : unread }}</span>
           <span v-show="!sidebarCollapsed && activeMenu === item.key" class="nav-item__dot" />
         </button>
       </nav>
@@ -275,6 +310,7 @@ function navigateTo(path: string) {
         <router-view />
       </main>
     </div>
+    <SchedulePanel v-if="scheduleOpen" @unread="unread = $event" @close="scheduleOpen = false" />
   </div>
 </template>
 
@@ -485,6 +521,28 @@ function navigateTo(path: string) {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.nav-unread {
+  min-width: 19px;
+  padding: 0 5px;
+  border-radius: 10px;
+  background: var(--brand-primary);
+  color: white;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 19px;
+}
+
+.collapsed .nav-unread {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  min-width: 8px;
+  height: 8px;
+  padding: 0;
+  font-size: 0;
 }
 
 .nav-item__dot {

@@ -94,6 +94,7 @@ public class AssistantService {
         if (!input.runId().equals(pending.runId())) {
             throw new BusinessException("确认请求与当前问题不匹配");
         }
+        if (pending.schedule() != null) throw new BusinessException("请使用定时任务确认卡片");
         var resolved = pending.resolve(input.answerFor(pending));
         // 确认后沿用原模式和群组，联网能力由恢复时的服务配置决定。
         var mode = AssistantToolMode.valueOf(row.getToolMode());

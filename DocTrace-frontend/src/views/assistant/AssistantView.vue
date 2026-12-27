@@ -6,7 +6,7 @@ import { useAssistantStream } from './useAssistantStream'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { fetchGroups } from '@/api/group'
+import { toUi, useCitationPreview } from './assistantMessage'
 import { extractApiError } from '@/api/http'
 import {
   createAssistantSession,
@@ -18,18 +18,16 @@ import {
 import type {
   AssistantChatStreamEvent,
   ConfirmationChoice,
-  AssistantCitationItem,
-  AssistantMessageItem,
   AssistantSessionListItem,
   AssistantToolMode,
 } from '@/types/assistant'
-import type { DocumentItem } from '@/api/document'
 import DocumentPreviewModal from '@/components/DocumentPreviewModal.vue'
 import AssistantSidebar from './components/AssistantSidebar.vue'
 import AssistantTranscript from './components/AssistantTranscript.vue'
 import AssistantComposer from './components/AssistantComposer.vue'
 import AssistantEmpty from './components/AssistantEmpty.vue'
 import type { UiAssistantMessage } from './components/AssistantMessage.vue'
+import { schedules } from '@/api/schedule'
 
 const appStore = useAppStore()
 const authStore = useAuthStore()
@@ -84,48 +82,6 @@ function localId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
-function readMessageExtras(m: AssistantMessageItem): Pick<UiAssistantMessage,
-  'clarification' | 'citations' | 'webCitations' | 'webSearchEnabled'> {
-  if (m.role !== 'ASSISTANT' || !m.structuredPayload) return {}
-  try {
-    const payload = JSON.parse(m.structuredPayload)
-    if (payload?.runId && payload.prompt?.question && Array.isArray(payload.prompt.options)) {
-      return { clarification: payload }
-    }
-    if (m.toolMode === 'KB_SEARCH' && Array.isArray(payload?.citations)) {
-      return { citations: payload.citations.filter((c: AssistantCitationItem) =>
-        typeof c?.fileName === 'string' && (c.documentId === null || Number.isSafeInteger(c.documentId))
-          && (c.snippet == null || typeof c.snippet === 'string')) }
-    }
-    if (m.toolMode === 'CHAT') {
-      return { webSearchEnabled: payload?.webSearchEnabled === true,
-        webCitations: Array.isArray(payload?.webCitations) ? payload.webCitations : [] }
-    }
-  } catch (err) {
-    console.warn('无法读取历史消息附加信息', err)
-  }
-  return {}
-}
-
-function toUi(m: AssistantMessageItem): UiAssistantMessage {
-  return {
-    localId: `srv-${m.messageId}`,
-    messageId: m.messageId,
-    status: m.status,
-    runId: m.runId,
-    parentMessageId: m.parentMessageId,
-    streaming: m.status === 'GENERATING',
-    failed: ['FAILED','INTERRUPTED','STOPPED'].includes(m.status ?? ''),
-    failureMessage: m.errorMessage,
-    ...readMessageExtras(m),
-    role: m.role,
-    content: m.content ?? '',
-    toolMode: m.toolMode,
-    groupId: m.groupId,
-    createdAt: m.createdAt,
-  }
-}
-
 // ── Data loaders ──
 async function loadSessions(silent = false) {
   if (!silent) sessionsLoading.value = true
@@ -135,16 +91,6 @@ async function loadSessions(silent = false) {
     console.error('Load sessions failed:', extractApiError(err, ''))
   } finally {
     sessionsLoading.value = false
-  }
-}
-
-async function loadGroupsIfNeeded() {
-  if (appStore.visibleGroups.length > 0) return
-  try {
-    const result = await fetchGroups()
-    appStore.applyGroupQueryResult(result)
-  } catch (err) {
-    console.error('Load groups failed:', extractApiError(err, ''))
   }
 }
 
@@ -386,6 +332,19 @@ async function handleResolve(message: UiAssistantMessage, choice: ConfirmationCh
   const card = message.clarification
   const sessionId = activeSessionId.value
   if (!card || card.status !== 'WAITING_CONFIRMATION' || streaming.value || !sessionId || !authStore.accessToken) return
+  if (card.schedule) {
+    if (message.streaming) return
+    message.streaming = true
+    try {
+      const approve = choice.action !== 'CANCEL'
+      await schedules.confirm(sessionId, card.runId, approve, choice.scheduleGroupId)
+      ElMessage.success(approve ? '定时任务操作成功' : '已取消')
+      if (sessionId === activeSessionId.value) refreshCurrent()
+    } catch (err) {
+      ElMessage.error(extractApiError(err, '任务操作失败'))
+    } finally { message.streaming = false }
+    return
+  }
   const answer = choice.action === 'ORIGINAL' ? card.originalQuestion :
     choice.action === 'EDIT' ? choice.customAnswer :
     choice.optionIndexes?.map(index => card.prompt.options[index]).join('、')
@@ -426,34 +385,11 @@ function handleStarterPick(prompt: string, starterMode: AssistantToolMode) {
 }
 
 // ── Citation preview bridge ──
-const previewVisible = ref(false)
-const previewDocument = ref<DocumentItem | null>(null)
-
-function openCitation(c: AssistantCitationItem, groupId: number | null) {
-  if (c.documentId == null || groupId == null) return
-  const idx = c.fileName.lastIndexOf('.')
-  const ext = idx >= 0 ? c.fileName.slice(idx + 1).toLowerCase() : null
-  previewDocument.value = {
-    documentId: c.documentId,
-    groupId,
-    fileName: c.fileName,
-    fileExt: ext,
-    contentType: null,
-    fileSize: 0,
-    status: 'READY',
-    failureReason: null,
-    uploadedAt: '',
-    uploaderUserId: null,
-    uploaderDisplayName: null,
-    uploaderUserCode: null,
-    previewText: c.snippet,
-  }
-  previewVisible.value = true
-}
+const { previewVisible, previewDocument, openCitation } = useCitationPreview()
 
 // ── Init ──
 onMounted(async () => {
-  await Promise.all([loadSessions(), loadGroupsIfNeeded()])
+  await Promise.all([loadSessions(), appStore.loadGroupsIfNeeded()])
   if (disposed) return
   // 其他窗口启动任务时，当前窗口也能发现并订阅。
   poll = window.setInterval(async () => {

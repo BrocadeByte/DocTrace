@@ -52,7 +52,7 @@ public class CurrentUserService {
     }
 
     /** 从数据库加载用户并校验状态 */
-    private CurrentUser loadUserById(Long userId) {
+    public CurrentUser loadUserById(Long userId) {
         UserQueryService.UserRecord user = userQueryService.findById(userId);
         if (user == null) {
             throw new BusinessException("当前用户不存在");

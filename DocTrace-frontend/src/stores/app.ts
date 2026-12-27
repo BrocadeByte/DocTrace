@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { GroupItem, PendingInvitationItem } from '../api/group'
+import { fetchGroups, type GroupItem, type PendingInvitationItem } from '../api/group'
 
 export type GroupRelation = 'OWNER' | 'MEMBER'
 
@@ -42,6 +42,14 @@ export const useAppStore = defineStore('app', {
     },
   },
   actions: {
+    async loadGroupsIfNeeded() {
+      if (this.visibleGroups.length > 0) return
+      try {
+        this.applyGroupQueryResult(await fetchGroups())
+      } catch (err) {
+        console.warn('加载小组失败', err)
+      }
+    },
     setCurrentGroupId(groupId: number | null) {
       this.currentGroupId = groupId
     },

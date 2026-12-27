@@ -99,7 +99,7 @@ public class AssistantConversationService {
         int safeLimit = normalizeLimit(limit);
         return assistantMessageMapper.selectRecentBySessionId(session.getId(), safeLimit).stream()
                 .sorted(Comparator.comparing(AssistantMessageEntity::getCreatedAt).thenComparing(AssistantMessageEntity::getId))
-                .map(this::toMessageVO)
+                .map(AssistantConversationService::toMessageVO)
                 .toList();
     }
 
@@ -122,7 +122,7 @@ public class AssistantConversationService {
         var context = assistantSessionContextMapper.selectBySessionId(sessionId);
         return new AssistantConversationContextVO(
                 CompactionCheckpoint.display(context, objectMapper),
-                history.reversed().stream().map(this::toMessageVO).toList());
+                history.reversed().stream().map(AssistantConversationService::toMessageVO).toList());
     }
 
     private AssistantMessageVO saveMessage(
@@ -248,7 +248,7 @@ public class AssistantConversationService {
         }
     }
 
-    private AssistantMessageVO toMessageVO(AssistantMessageEntity entity) {
+    public static AssistantMessageVO toMessageVO(AssistantMessageEntity entity) {
         return new AssistantMessageVO(
                 entity.getId(),
                 entity.getSessionId(),

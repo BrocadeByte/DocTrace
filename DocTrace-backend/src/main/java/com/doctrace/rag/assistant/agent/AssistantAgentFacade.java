@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.stereotype.Component;
+import com.doctrace.rag.schedule.ScheduleService;
 
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,7 @@ import java.util.function.Consumer;
 public class AssistantAgentFacade {
     private static final Logger log = LoggerFactory.getLogger(AssistantAgentFacade.class);
 
+    private final ScheduleService schedules;
     private final AssistantCheckpointStore checkpoints;
     private final WebSearchService webSearch;
     private final ObjectMapper json;
@@ -48,13 +50,21 @@ public class AssistantAgentFacade {
     private final AssistantRunnableConfigFactory assistantRunnableConfigFactory;
     private final AssistantPromptContextBuilder assistantPromptContextBuilder;
 
+    public AssistantAgentFacade(AssistantReactAgentFactory factory, AssistantRunnableConfigFactory configs,
+                                AssistantPromptContextBuilder prompts, AssistantCheckpointStore checkpoints,
+                                ObjectMapper json, WebSearchService webSearch) {
+        this(factory, configs, prompts, checkpoints, json, webSearch, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public AssistantAgentFacade(
             AssistantReactAgentFactory assistantReactAgentFactory,
             AssistantRunnableConfigFactory assistantRunnableConfigFactory,
             AssistantPromptContextBuilder assistantPromptContextBuilder,
             AssistantCheckpointStore checkpoints,
-            ObjectMapper json, WebSearchService webSearch
+            ObjectMapper json, WebSearchService webSearch, ScheduleService schedules
     ) {
+        this.schedules = schedules;
         this.checkpoints = checkpoints;
         this.json = json;
         this.webSearch = webSearch;
@@ -66,12 +76,19 @@ public class AssistantAgentFacade {
     /** 首次请求传原问题，恢复时只提交确认反馈，避免重复执行首轮推理。 */
     public AssistantAgentResult execute(Long userId, AssistantChatRequest request,
                                         AssistantClarification confirmed, Consumer<String> delta) {
-        return execute(userId, request, confirmed, delta, reactor.core.publisher.Mono.never(), ignored -> {});
+        return execute(userId, request, confirmed, delta, reactor.core.publisher.Mono.never(), ignored -> {}, false);
     }
 
     public AssistantAgentResult execute(Long userId, AssistantChatRequest request,
                                         AssistantClarification confirmed, Consumer<String> delta,
                                         reactor.core.publisher.Mono<Boolean> cancel, Consumer<String> progress) {
+        return execute(userId, request, confirmed, delta, cancel, progress, false);
+    }
+
+    public AssistantAgentResult execute(Long userId, AssistantChatRequest request,
+                                        AssistantClarification confirmed, Consumer<String> delta,
+                                        reactor.core.publisher.Mono<Boolean> cancel, Consumer<String> progress,
+                                        boolean scheduled) {
         Long session = request.sessionId();
         var mode = request.toolMode();
         Long group = request.groupId();
@@ -80,12 +97,15 @@ public class AssistantAgentFacade {
         var saver = new MemorySaver();
         var holder = new AssistantKnowledgeBaseToolResultHolder();
         var sources = new AssistantEvidence(delta);
+        var guard = new AssistantReplyGuard(mode == AssistantToolMode.KB_SEARCH ? sources : delta);
         var web = request.webSearchEnabled() && mode == AssistantToolMode.CHAT
                 ? webSearch.newRound(confirmed == null ? request.message() : confirmed.originalQuestion() + " " + confirmed.answer(), progress)
                 : null;
         String instruction = assistantPromptContextBuilder.buildChatInstruction(session, mode, web != null);
+        var tools = scheduled || schedules == null ? null : new AssistantScheduleTool(schedules, userId, group);
+        if (scheduled || tools != null) instruction += AssistantScheduleTool.instruction(scheduled);
         ReactAgent agent = assistantReactAgentFactory.createAgent(userId, session, instruction, mode, group, holder, saver,
-                confirmed, web);
+                confirmed, web, tools, scheduled, guard);
         try {
             if (confirmed != null) {
                 config = restore(config, saver, confirmed);
@@ -97,17 +117,25 @@ public class AssistantAgentFacade {
                         : agent.invokeAndGetOutput(Map.of(), config)).orElseThrow();
             } else {
                 var stream = confirmed == null ? agent.stream(request.message(), config) : agent.stream(Map.of(), config);
-                Consumer<String> visible = mode == AssistantToolMode.KB_SEARCH ? sources : delta;
-                output = stream.takeUntilOther(cancel).doOnNext(item -> handleStreamingOutput(item, visible, reply)).blockLast();
+                output = stream.takeUntilOther(cancel).doOnNext(item -> handleStreamingOutput(item, guard, reply)).blockLast();
             }
             // 工具层已截断模型循环，鉴权异常仍需交给上层处理，不能伪装成空结果。
             if (holder.failure() instanceof ForbiddenException forbidden) throw forbidden;
             if (holder.failure() instanceof UnauthorizedException unauthorized) throw unauthorized;
+            if (tools != null && tools.pending() != null) {
+                var card = tools.card(run, request.message());
+                return new AssistantAgentResult(card.prompt().question(), List.of(), card, List.of());
+            }
+            if (scheduled && mode == AssistantToolMode.KB_SEARCH && !holder.started())
+                throw new BusinessException("未完成指定知识库检索，请调整任务指令");
+            if (scheduled && holder.failure() != null) throw new BusinessException("知识库检索失败");
+            if (scheduled && web != null && web.started() && !web.hasSources())
+                throw new BusinessException("联网检索未取得可核实的资料");
             if (holder.terminalMessage() != null) {
                 return new AssistantAgentResult(holder.terminalMessage(), List.of());
             }
             if (output instanceof InterruptionMetadata pause) {
-                if (confirmed != null || holder.started() || (web != null && web.started())) {
+                if (scheduled || confirmed != null || holder.started() || (web != null && web.started())) {
                     throw new BusinessException("本轮已经确认或已检索，请补充信息后重试");
                 }
                 return interrupt(pause, run, request.message(), config, saver, web != null);
@@ -118,6 +146,14 @@ public class AssistantAgentFacade {
                         && !last.hasToolCalls() && last.getText() != null) {
                     reply.append(last.getText());
                 }
+            }
+            if (guard.leaked(reply)) {
+                log.warn("助手正文包含工具协议，禁用工具重新生成一次 sessionId={}, runId={}, scheduled={}", session, run, scheduled);
+                String recovered = guard.retry(delta != null, cancel);
+                reply.setLength(0);
+                reply.append(recovered);
+            } else {
+                guard.flush();
             }
             if (web != null && web.started() && (reply.toString().isBlank() || reply.toString().stripLeading().startsWith("[工具观察]"))) {
                 return AssistantAgentResult.withoutCitations("未能根据网页资料生成可靠回答，请缩小范围或更换网址。");
@@ -211,7 +247,7 @@ public class AssistantAgentFacade {
         }
     }
 
-    private String normalizeStreamingDelta(String candidateText, String accumulatedReply) {
+    static String normalizeStreamingDelta(String candidateText, String accumulatedReply) {
         if (candidateText == null || candidateText.isEmpty()) {
             return "";
         }

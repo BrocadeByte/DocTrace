@@ -58,7 +58,7 @@
             group_id,
             content,
             structured_payload,
-            created_at, status, run_id, parent_message_id
+            created_at, updated_at, status, run_id, parent_message_id
         )
         values (
             #{sessionId},
@@ -67,7 +67,7 @@
             #{groupId},
             #{content},
             cast(#{structuredPayload} as jsonb),
-            #{createdAt}, #{status}, cast(#{runId} as uuid), #{parentMessageId}
+            #{createdAt}, #{createdAt}, #{status}, cast(#{runId} as uuid), #{parentMessageId}
         )
     </insert>
 
@@ -152,13 +152,17 @@
           and r.status in ('STOPPED','INTERRUPTED','FAILED')
           and r.id=(select max(id) from assistant_messages where session_id=#{session})
     </select>
+    <!-- 消息创建、心跳、完成与回收均采用应用时钟。 -->
     <update id="writeRun">
+        <bind name="appTime" value="@java.time.LocalDateTime@now()"/>
         update assistant_messages set content=#{content}, status=#{status}, error_message=#{error},
-          structured_payload=cast(#{payload} as jsonb), updated_at=now()
+          structured_payload=cast(#{payload} as jsonb), updated_at=#{appTime}
         where run_id=cast(#{run} as uuid) and status='GENERATING'
     </update>
     <update id="expireRuns">
-        update assistant_messages set status='INTERRUPTED',updated_at=now()
-        where role='ASSISTANT' and status='GENERATING' and updated_at &lt; now()-#{seconds} * interval '1 second'
+        <bind name="appTime" value="@java.time.LocalDateTime@now()"/>
+        update assistant_messages set status='INTERRUPTED',updated_at=#{appTime}
+        where role='ASSISTANT' and status='GENERATING'
+          and updated_at &lt; cast(#{appTime} as timestamp)-#{seconds} * interval '1 second'
     </update>
 </mapper>

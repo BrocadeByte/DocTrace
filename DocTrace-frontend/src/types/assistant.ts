@@ -179,6 +179,7 @@ export interface AssistantConversationContext {
 
 /** 等待用户回答时返回，历史消息从 structuredPayload 恢复。 */
 export interface AssistantClarification {
+  schedule?: import('@/api/schedule').Change | null
   webSearchEnabled?: boolean
   runId: string
   originalQuestion: string
@@ -193,6 +194,7 @@ export interface AssistantClarification {
 }
 
 export interface ConfirmationChoice {
+  scheduleGroupId?: number | null
   action: 'SELECT' | 'EDIT' | 'ORIGINAL' | 'CANCEL'
   optionIndexes?: number[]
   customAnswer?: string

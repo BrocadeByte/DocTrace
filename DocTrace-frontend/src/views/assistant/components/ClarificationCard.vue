@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { describe } from '@/api/schedule'
+import { useAppStore } from '@/stores/app'
+import GroupSelect from './GroupSelect.vue'
 import type { AssistantClarification, ConfirmationChoice } from '@/types/assistant'
 
 const props = defineProps<{ card: AssistantClarification; busy: boolean }>()
 const emit = defineEmits<{ resolve: [choice: ConfirmationChoice] }>()
+const app = useAppStore()
+const definition = computed(() => props.card.schedule?.definition)
+const selected = ref<number | null>(null)
 const picked = ref<number[]>([])
 const custom = ref('')
 const mode = ref<'SELECT' | 'ORIGINAL' | 'EDIT'>(props.card.prompt.options.length ? 'SELECT' : 'EDIT')
@@ -30,6 +36,28 @@ function submit() {
     {{ card.prompt.question }}
     <span>{{ card.status === 'CANCELLED' ? '已取消' : '已确认' }}</span>
   </div>
+  <form v-else-if="definition" @submit.prevent="emit('resolve', { action: 'SELECT', scheduleGroupId: selected })">
+    <fieldset :disabled="busy">
+      <legend>{{ card.prompt.question }}</legend>
+      <section class="proposal">
+        <strong>{{ definition.name }}</strong>
+        <div>{{ describe(definition.rule) }} · {{ definition.rule.timezone }}</div>
+        <div v-if="definition.toolMode === 'CHAT'">普通对话</div>
+        <div v-else-if="definition.groupId">知识库 · {{ app.visibleGroups.find(g => g.groupId === definition?.groupId)?.groupName ?? '小组 #' + definition.groupId }}</div>
+        <template v-else>
+          请选择本次任务使用的知识库
+          <GroupSelect v-model="selected" :groups="app.visibleGroups" required />
+        </template>
+        <p>{{ definition.prompt }}</p>
+      </section>
+      <footer>
+        <button type="button" @click="emit('resolve', { action: 'CANCEL' })">取消</button>
+        <button type="submit" :disabled="definition.toolMode === 'KB_SEARCH' && !definition.groupId && !selected">
+          {{ busy ? '处理中…' : '确认' }}
+        </button>
+      </footer>
+    </fieldset>
+  </form>
   <form v-else @submit.prevent="submit">
     <fieldset :disabled="busy">
       <legend>{{ card.prompt.question }}</legend>
@@ -59,6 +87,9 @@ function submit() {
 </template>
 
 <style scoped>
+.proposal { padding: 12px; margin-top: 12px; border-radius: 10px; background: var(--surface-subtle); overflow-wrap: anywhere; line-height: 1.8; font-size: 14px; }
+.proposal p { white-space: pre-wrap; max-height: 200px; overflow: auto; }
+.proposal select { width: 100%; padding: 8px; border: 1px solid var(--border-default); border-radius: 8px; }
 /* 确认表单沿用回答气泡，窄屏时随消息列收缩。 */
 form { width: 460px; max-width: 100%; }
 textarea:focus { outline:none; border-color:var(--brand-primary); box-shadow:0 0 0 3px var(--surface-accent); }

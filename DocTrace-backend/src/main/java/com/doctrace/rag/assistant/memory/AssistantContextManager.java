@@ -29,6 +29,13 @@ public class AssistantContextManager {
         this.json = json;
     }
 
+    public ChatModel forSchedule(ChatModel model, Long session) {
+        var snapshot = model instanceof AiRuntime live ? live.current() : null;
+        return new ContextChatModel(snapshot == null ? model : snapshot.chat(),
+                snapshot == null ? budget : snapshot.contextBudget(),
+                new ConversationHistory(session, null, null, null, java.util.List.of(), json));
+    }
+
     public ChatModel forRun(ChatModel model, Long user, Long session, boolean web) {
         if (sessions.selectByIdAndUserId(session, user) == null) throw new BusinessException("会话不存在");
         var row = contexts.selectBySessionId(session);
