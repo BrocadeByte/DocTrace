@@ -6,22 +6,23 @@ import com.doctrace.rag.ingestion.model.entity.DocumentChunkEntity;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.io.EOFException;
 import java.io.IOException;
+import java.net.SocketException;
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -59,9 +60,18 @@ import java.util.Map;
 @Slf4j
 public class ElasticsearchChunkIndexService {
 
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration WRITE_TIMEOUT = Duration.ofSeconds(15);
+    private static final Duration CREATE_TIMEOUT = Duration.ofSeconds(60);
+    private static final int BULK_SIZE = 200;
 
-    /** HTTP 请求超时时间，平衡响应速度和 ES 集群压力 */
-    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(5);
+    // 仅索引维护使用重试，在线检索仍按原来的时限降级。
+    private final RetryTemplate writeRetry = RetryTemplate.builder()
+            .maxAttempts(3)
+            .exponentialBackoff(2000, 2, 4000)
+            .retryOn(TransientEsException.class)
+            .build();
 
     /** 关键词分数归一化的参考基准值，用于对数变换 */
     private static final double KEYWORD_SCORE_REFERENCE = 100D;
@@ -103,7 +113,7 @@ public class ElasticsearchChunkIndexService {
     ) {
         this(
                 objectMapper,
-                HttpClient.newBuilder().connectTimeout(REQUEST_TIMEOUT).build(),
+                HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(),
                 host,
                 port,
                 scheme,
@@ -137,19 +147,20 @@ public class ElasticsearchChunkIndexService {
 
     /**
      * 将一批文档切片写入 ES 索引，用于后续关键词检索。
-     * <p>
-     * 内部逐条写入，每条切片调用 {@link #indexChunk} 完成序列化和 PUT。
-     *
-     * @param fileName 原始文件名（写入 ES 供检索时展示）
-     * @param chunks   文档切片列表（必须已包含 chunkId / groupId / documentId 等字段）
+     * 每批独立重试。收到逐项响应时，只重发临时失败的切片。
      */
     public void indexReadyChunks(String fileName, List<DocumentChunkEntity> chunks) {
         if (!StringUtils.hasText(fileName) || chunks == null || chunks.isEmpty()) {
-            return;
+            throw new BusinessException("ES 索引写入缺少文件名或切片");
         }
+        chunks.forEach(this::validateChunk);
         ensureIndexInitialized();
-        for (DocumentChunkEntity chunk : chunks) {
-            indexChunk(fileName, chunk);
+        for (int offset = 0; offset < chunks.size(); offset += BULK_SIZE) {
+            var pending = new ArrayList<>(chunks.subList(offset, Math.min(offset + BULK_SIZE, chunks.size())));
+            writeRetry.execute(context -> {
+                indexBatch(fileName, pending);
+                return null;
+            });
         }
     }
 
@@ -157,7 +168,7 @@ public class ElasticsearchChunkIndexService {
      * 按文档 ID 批量删除该文档在 ES 中的所有切片索引。
      * <p>
      * 使用 ES 的 {@code _delete_by_query} API，条件为 {@code term: {documentId: xxx}}。
-     * 删除失败时记录 WARN 日志但不抛异常（索引删除不是关键路径）。
+     * 索引不存在时直接返回，其他失败交给调用方处理。
      *
      * @param documentId 要清理的文档 ID
      */
@@ -165,17 +176,25 @@ public class ElasticsearchChunkIndexService {
         if (documentId == null || documentId <= 0) {
             return;
         }
-        ensureIndexInitialized();
+        // 首次上传时没有旧索引可清理，404 可直接跳过。
         String path = "/%s/_delete_by_query".formatted(indexName);
-        Map<String, Object> requestBody = Map.of(
-                "query", Map.of("term", Map.of("documentId", documentId))
-        );
-        try {
-            sendJsonRequest("POST", path, requestBody, true);
+        Map<String, Object> requestBody = Map.of("query", Map.of("term", Map.of("documentId", documentId)));
+        writeRetry.execute(context -> {
+            var response = send("POST", path, json(requestBody), WRITE_TIMEOUT);
+            if (response.statusCode() == 404) {
+                indexInitialized = false;
+                return null;
+            }
+            JsonNode result = parseResponse(response);
+            if (result.path("timed_out").asBoolean()) {
+                throw new TransientEsException("ES 索引清理超时", null);
+            }
+            if (!result.path("failures").isEmpty()) {
+                throw new BusinessException("ES 索引清理未完成");
+            }
             log.info("ES 文档切片索引删除完成: documentId={}", documentId);
-        } catch (RuntimeException exception) {
-            log.warn("ES 文档切片索引删除失败: documentId={}, reason={}", documentId, exception.getMessage());
-        }
+            return null;
+        });
     }
 
     /**
@@ -206,10 +225,10 @@ public class ElasticsearchChunkIndexService {
         // 查询只读，索引缺失应触发降级，不能临时创建空索引后误报无命中。
         long startNano = System.nanoTime();
         Map<String, Object> requestBody = buildKeywordSearchRequestBody(groupId, question, topK);
-        JsonNode root = sendJsonRequest("POST", "/%s/_search".formatted(indexName), requestBody, false);
+        JsonNode root = parseResponse(send("POST", "/" + indexName + "/_search", json(requestBody), READ_TIMEOUT));
         JsonNode hitsNode = root.path("hits").path("hits");
         if (root.path("timed_out").asBoolean()) {
-            throw new BusinessException("ES 关键词检索超时", new java.net.http.HttpTimeoutException("ES 查询超时"));
+            throw new BusinessException("ES 关键词检索超时", new HttpTimeoutException("ES 查询超时"));
         }
         if (!hitsNode.isArray() || root.path("_shards").path("failed").asInt() > 0) {
             throw new BusinessException("ES 关键词检索响应不完整");
@@ -242,32 +261,40 @@ public class ElasticsearchChunkIndexService {
         return List.copyOf(hits);
     }
 
-    /**
-     * 将单条文档切片写入 ES。
-     * <p>
-     * 写入前调用 {@link #validateChunk} 校验必要字段完整性。
-     * 使用 {@code PUT /index/_doc/{chunkId}} 确保相同 chunkId 幂等覆盖。
-     *
-     * @param fileName 原始文件名
-     * @param chunk    文档切片实体
-     */
-    private void indexChunk(String fileName, DocumentChunkEntity chunk) {
-        validateChunk(chunk);
-        Map<String, Object> requestBody = new LinkedHashMap<>();
-        requestBody.put("chunkId", chunk.getId());
-        requestBody.put("groupId", chunk.getGroupId());
-        requestBody.put("documentId", chunk.getDocumentId());
-        requestBody.put("chunkIndex", chunk.getChunkIndex());
-        requestBody.put("fileName", fileName);
-        requestBody.put("chunkText", chunk.getChunkText());
-        requestBody.put("status", READY_STATUS);
-        requestBody.put("deleted", false);
-        sendJsonRequest(
-                "PUT",
-                "/%s/_doc/%s".formatted(indexName, URLEncoder.encode(String.valueOf(chunk.getId()), StandardCharsets.UTF_8)),
-                requestBody,
-                false
-        );
+    private void indexBatch(String fileName, List<DocumentChunkEntity> pending) {
+        StringBuilder body = new StringBuilder();
+        for (var chunk : pending) {
+            // 网络超时无法判断服务端是否已写入，使用固定 _id 幂等覆盖。
+            body.append(json(Map.of("index", Map.of("_id", chunk.getId().toString())))).append('\n');
+            body.append(json(Map.of(
+                    "chunkId", chunk.getId(), "groupId", chunk.getGroupId(),
+                    "documentId", chunk.getDocumentId(), "chunkIndex", chunk.getChunkIndex(),
+                    "fileName", fileName, "chunkText", chunk.getChunkText(),
+                    "status", READY_STATUS, "deleted", false))).append('\n');
+        }
+        JsonNode result = parseResponse(send("POST", "/" + indexName + "/_bulk", body.toString(), WRITE_TIMEOUT));
+        JsonNode items = result.path("items");
+        if (!items.isArray() || items.size() != pending.size()) {
+            throw new BusinessException("ES 批量写入响应不完整");
+        }
+        List<DocumentChunkEntity> failed = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            JsonNode item = items.get(i).path("index");
+            int status = item.path("status").asInt();
+            if (isTransient(status)) {
+                failed.add(pending.get(i));
+            } else if (status < 200 || status >= 300 || item.hasNonNull("error")) {
+                throw new BusinessException("ES 切片写入失败，chunkId=" + pending.get(i).getId() + "，状态码=" + status);
+            }
+        }
+        if (!failed.isEmpty()) {
+            pending.clear();
+            pending.addAll(failed);
+            throw new TransientEsException("ES 暂时无法写入 " + failed.size() + " 个切片", null);
+        }
+        if (result.path("errors").asBoolean()) {
+            throw new BusinessException("ES 批量写入结果异常");
+        }
     }
 
     /**
@@ -289,75 +316,31 @@ public class ElasticsearchChunkIndexService {
         }
     }
 
-    /**
-     * 确保 ES 索引已就绪——不存在则自动创建。
-     * <p>
-     * 采用「双重检查锁定 + volatile」模式：
-     * <ol>
-     *   <li>volatile 读快速路径：{@code indexInitialized} 为 true 直接返回</li>
-     *   <li>获取 {@code synchronized(this)} 锁</li>
-     *   <li>二次检查 volatile 变量（防止竞态窗口期重复初始化）</li>
-     *   <li>调用 {@link #indexExists} 检查，不存在则 {@link #createIndex}</li>
-     *   <li>置位 {@code indexInitialized = true}</li>
-     * </ol>
-     */
-    private void ensureIndexInitialized() {
+    /** 重试前先检查索引，上次超时的创建请求可能已在服务端成功。 */
+    private synchronized void ensureIndexInitialized() {
         if (indexInitialized) {
             return;
         }
-        synchronized (this) {
-            if (indexInitialized) {
-                return;
+        writeRetry.execute(context -> {
+            String path = "/" + indexName;
+            var check = send("HEAD", path, null, READ_TIMEOUT);
+            if (check.statusCode() == 404) {
+                var created = send("PUT", path, json(buildCreateIndexRequestBody()), CREATE_TIMEOUT);
+                boolean alreadyExists = created.statusCode() == 400 && "resource_already_exists_exception".equals(
+                        readJson(created.body()).path("error").path("type").asText());
+                if (!alreadyExists) {
+                    JsonNode result = parseResponse(created);
+                    if (!result.path("shards_acknowledged").asBoolean(true)) {
+                        throw new BusinessException("ES 索引主分片尚未就绪，请检查磁盘空间和分片状态后重试");
+                    }
+                }
+                log.info("ES 索引初始化完成: {}", indexName);
+            } else {
+                checkStatus(check.statusCode());
             }
-            if (!indexExists()) {
-                createIndex();
-            }
-            indexInitialized = true;
-        }
-    }
-
-    /**
-     * 检查 ES 索引是否存在。
-     * <p>
-     * 发送 HEAD 请求到 ES，200 表示存在，404 表示不存在，其他状态码视为检查失败。
-     * 正确处理了线程中断信号（恢复中断状态后抛异常）。
-     *
-     * @return {@code true} 索引已存在，{@code false} 索引不存在
-     * @throws BusinessException ES 通信失败或返回非预期状态码时抛出
-     */
-    private boolean indexExists() {
-        try {
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl + "/%s".formatted(indexName)))
-                    .timeout(REQUEST_TIMEOUT)
-                    .method("HEAD", HttpRequest.BodyPublishers.noBody())
-                    .build();
-            HttpResponse<String> response =
-                    httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (response.statusCode() == 200) {
-                return true;
-            }
-            if (response.statusCode() == 404) {
-                return false;
-            }
-            throw new BusinessException("HTTP " + response.statusCode() + " ES 索引检查失败");
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            throw new BusinessException("ES 索引检查失败", exception);
-        } catch (IOException exception) {
-            throw new BusinessException("ES 索引检查失败", exception);
-        }
-    }
-
-    /**
-     * 创建 ES 索引，使用自定义的 IK 中文分词器配置。
-     * <p>
-     * 调用 {@link #buildCreateIndexRequestBody} 生成索引定义 JSON，
-     * 包含 mappings 字段类型定义和 analysis 分词器配置。
-     */
-    private void createIndex() {
-        sendJsonRequest("PUT", "/%s".formatted(indexName), buildCreateIndexRequestBody(), false);
-        log.info("ES 索引初始化完成: {}", indexName);
+            return null;
+        });
+        indexInitialized = true;
     }
 
     /**
@@ -521,55 +504,62 @@ public class ElasticsearchChunkIndexService {
         );
     }
 
-    /**
-     * 发送 JSON 请求到 ES 并解析响应。
-     * <p>
-     * <b>参数说明：</b>
-     * <ul>
-     *   <li>{@code method} —— HTTP 方法（GET / PUT / POST / DELETE）</li>
-     *   <li>{@code path} —— ES API 路径（如 {@code /index-name/_search}）</li>
-     *   <li>{@code requestBody} —— 请求体 Map，会被序列化为 JSON</li>
-     *   <li>{@code ignoreMissingIndex} —— 为 {@code true} 时，
-     *       若 ES 返回 404（索引不存在）则返回空 JSON 对象而非抛异常</li>
-     * </ul>
-     * <p>
-     * 正确处理了线程中断（恢复中断状态）。
-     *
-     * @param method             HTTP 方法
-     * @param path               ES API 路径
-     * @param requestBody        请求体 Map
-     * @param ignoreMissingIndex 是否忽略索引不存在的 404 错误
-     * @return ES 响应的 JSON 树
-     * @throws BusinessException HTTP 通信失败、ES 返回错误状态码或 JSON 解析失败时抛出
-     */
-    private JsonNode sendJsonRequest(
-            String method,
-            String path,
-            Map<String, Object> requestBody,
-            boolean ignoreMissingIndex
-    ) {
+    private HttpResponse<String> send(String method, String path, String body, Duration timeout) {
+        String type = path.endsWith("/_bulk") ? "application/x-ndjson" : "application/json";
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .timeout(timeout)
+                .header("Content-Type", type)
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body))
+                .build();
         try {
-            String body = objectMapper.writeValueAsString(requestBody);
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl + path))
-                    .timeout(REQUEST_TIMEOUT)
-                    .header("Content-Type", "application/json")
-                    .method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
-                    .build();
-            HttpResponse<String> response =
-                    httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (ignoreMissingIndex && response.statusCode() == 404) {
-                return objectMapper.createObjectNode();
-            }
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new BusinessException("HTTP " + response.statusCode() + " ES 请求失败");
-            }
-            return objectMapper.readTree(response.body());
+            return httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-            throw new BusinessException("ES 请求失败", exception);
+            throw new BusinessException("ES 请求被中断", exception);
+        } catch (HttpTimeoutException | SocketException | EOFException exception) {
+            throw new TransientEsException("ES 连接异常或请求超时", exception);
         } catch (IOException exception) {
             throw new BusinessException("ES 请求失败", exception);
+        }
+    }
+
+    private static boolean isTransient(int status) {
+        return status == 408 || status == 429 || status == 502 || status == 503 || status == 504;
+    }
+
+    private static void checkStatus(int status) {
+        if (isTransient(status)) {
+            throw new TransientEsException("HTTP " + status + " ES 服务暂时不可用", null);
+        }
+        if (status < 200 || status >= 300) {
+            throw new BusinessException("HTTP " + status + " ES 请求失败");
+        }
+    }
+
+    private JsonNode parseResponse(HttpResponse<String> response) {
+        checkStatus(response.statusCode());
+        return readJson(response.body());
+    }
+
+    private JsonNode readJson(String body) {
+        try {
+            return objectMapper.readTree(body);
+        } catch (IOException exception) {
+            throw new BusinessException("ES 响应解析失败", exception);
+        }
+    }
+
+    private String json(Map<String, ?> value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (IOException exception) {
+            throw new BusinessException("ES 请求序列化失败", exception);
+        }
+    }
+
+    private static class TransientEsException extends BusinessException {
+        TransientEsException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 

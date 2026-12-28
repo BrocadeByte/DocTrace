@@ -7,15 +7,11 @@ import com.doctrace.rag.document.mapper.DocumentMapper;
 import com.doctrace.rag.document.model.entity.DocumentEntity;
 import com.doctrace.rag.ingestion.mapper.DocumentChunkMapper;
 import com.doctrace.rag.ingestion.model.entity.DocumentChunkEntity;
-import com.doctrace.rag.ingestion.service.pipeline.parser.VisionSession;
 import com.doctrace.rag.ingestion.vector.VectorIngestionService;
 import com.doctrace.rag.engine.elasticsearch.ElasticsearchChunkIndexService;
 import lombok.extern.slf4j.Slf4j;
-import org.slf4j.LoggerFactory;
-import org.springframework.retry.annotation.Backoff;
-import org.springframework.retry.annotation.Recover;
-import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -32,8 +28,7 @@ import java.util.List;
  *   <li>将文档状态更新为 READY</li>
  * </ol>
  *
- * <p>通过 {@link Retryable} 注解支持失败自动重试（最多 3 次，退避策略：2s / 4s / 8s）。
- * 全部重试失败后由 {@link #recover} 方法将文档标记为 FAILED。
+ * <p>只在 ES 客户端重试临时故障，避免重复执行解析和向量化。
  *
  * @author DocTrace-RAG Team
  * @since 1.0.0
@@ -82,21 +77,10 @@ public class DocumentIngestionAsyncService {
     /**
      * 异步执行文档 ETL 流程。
      *
-     * <p>带重试机制：遇到 RuntimeException 时最多重试 3 次，
-     * 退避策略为首次 2s，后续每次乘以 2（2s / 4s / 8s）。
-     * 所有重试耗尽后由 {@link #recover} 兜底。
-     *
      * @param documentId 文档 ID
      * @param groupId    文档所属群组 ID
      * @throws BusinessException 文档不存在或状态更新失败时抛出
      */
-    @Retryable(
-            retryFor = RuntimeException.class,
-            // 无可用内容或超出视觉预算时，重复执行整份文档只会增加计费。
-            noRetryFor = VisionSession.UnreadableDocument.class,
-            maxAttempts = 3,
-            backoff = @Backoff(delay = 2000, multiplier = 2.0)
-    )
     @Transactional
     public void ingestDocument(Long documentId, Long groupId) {
         DocumentEntity document = requireDocument(documentId, groupId);
@@ -104,32 +88,19 @@ public class DocumentIngestionAsyncService {
         cleanupProcessingArtifacts(documentId);
         documentIngestionProcessor.process(documentId, groupId);
         syncSearchIndex(document);
-        markDocumentStatus(documentId, groupId, DocumentStatus.READY.name(), null, LocalDateTime.now());
+        if (!markDocumentStatus(documentId, groupId, DocumentStatus.READY, null)) {
+            throw new BusinessException("文档处理状态已变更");
+        }
         log.info("异步文档ETL完成: documentId={}, groupId={}, status={}", documentId, groupId, DocumentStatus.READY.name());
     }
 
-    /**
-     * 重试全部失败后的兜底恢复方法。
-     *
-     * <p>清理中间产物，将文档状态标记为 FAILED 并记录截断后的失败原因。
-     * 此方法由 Spring Retry 的 {@link Recover} 机制自动调用。
-     *
-     * @param exception  导致最终失败的异常
-     * @param documentId 文档 ID
-     * @param groupId    文档所属群组 ID
-     */
-    @Recover
-    @Transactional
+    /** 在处理事务回滚后单独提交失败状态，不依赖 ES 或向量服务可用。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recover(RuntimeException exception, Long documentId, Long groupId) {
-        log.error("异步文档ETL最终失败: documentId={}, groupId={}, reason={}", documentId, groupId, exception.getMessage(), exception);
-        cleanupProcessingArtifacts(documentId);
-        markDocumentStatus(
-                documentId,
-                groupId,
-                DocumentStatus.FAILED.name(),
-                truncateFailureReason(exception.getMessage()),
-                LocalDateTime.now()
-        );
+        String reason = exception instanceof BusinessException ? exception.getMessage() : "文档处理失败，请重试";
+        if (!markDocumentStatus(documentId, groupId, DocumentStatus.FAILED, truncateFailureReason(reason))) {
+            log.warn("跳过已删除或状态已变更的文档: documentId={}, groupId={}", documentId, groupId);
+        }
     }
 
     /**
@@ -145,33 +116,24 @@ public class DocumentIngestionAsyncService {
         if (document == null) {
             throw new BusinessException("待处理文档不存在");
         }
+        if (!DocumentStatus.PROCESSING.name().equals(document.getStatus())) {
+            throw new BusinessException("文档处理状态已变更");
+        }
         return document;
     }
 
     /**
      * 清理上一次处理遗留的中间产物。
      *
-     * <p>依次删除 chunk 记录、向量数据和 ES 索引。每项清理失败时仅记录日志，不中断后续清理。
+     * <p>清理失败则终止，避免旧索引混入结果或继续调用向量模型。
      *
      * @param documentId 文档 ID
      */
     private void cleanupProcessingArtifacts(Long documentId) {
         log.info("开始清理上次处理中间产物: documentId={}", documentId);
-        try {
-            documentChunkMapper.deleteByDocumentId(documentId);
-        } catch (RuntimeException exception) {
-            log.warn("清理旧 chunk 失败: documentId={}, reason={}", documentId, exception.getMessage());
-        }
-        try {
-            vectorIngestionService.deleteDocumentVectors(documentId);
-        } catch (RuntimeException exception) {
-            log.warn("清理旧向量失败: documentId={}, reason={}", documentId, exception.getMessage());
-        }
-        try {
-            elasticsearchChunkIndexService.deleteDocumentChunks(documentId);
-        } catch (RuntimeException exception) {
-            log.warn("清理旧 ES 索引失败: documentId={}, reason={}", documentId, exception.getMessage());
-        }
+        elasticsearchChunkIndexService.deleteDocumentChunks(documentId);
+        documentChunkMapper.deleteByDocumentId(documentId);
+        vectorIngestionService.deleteDocumentVectors(documentId);
         log.info("中间产物清理完成: documentId={}", documentId);
     }
 
@@ -187,33 +149,18 @@ public class DocumentIngestionAsyncService {
         log.info("ES搜索索引同步完成: documentId={}, indexedChunks={}", document.getId(), chunks.size());
     }
 
-    /**
-     * 更新文档状态、失败原因和处理时间。
-     *
-     * @param documentId    文档 ID
-     * @param groupId       文档所属群组 ID
-     * @param status        目标状态（READY 或 FAILED）
-     * @param failureReason 失败原因（成功时为 null）
-     * @param processedAt   处理完成时间
-     * @throws BusinessException 更新影响行数为 0 时抛出
-     */
-    private void markDocumentStatus(
-            Long documentId,
-            Long groupId,
-            String status,
-            String failureReason,
-            LocalDateTime processedAt
-    ) {
-        int updated = documentMapper.update(null, new LambdaUpdateWrapper<DocumentEntity>()
+    private boolean markDocumentStatus(Long documentId, Long groupId, DocumentStatus status, String reason) {
+        LocalDateTime now = LocalDateTime.now();
+        return documentMapper.update(null, new LambdaUpdateWrapper<DocumentEntity>()
                 .eq(DocumentEntity::getId, documentId)
                 .eq(DocumentEntity::getGroupId, groupId)
-                .set(DocumentEntity::getStatus, status)
-                .set(DocumentEntity::getFailureReason, failureReason)
-                .set(DocumentEntity::getProcessedAt, processedAt)
-        );
-        if (updated == 0) {
-            throw new BusinessException("文档状态更新失败");
-        }
+                .eq(DocumentEntity::getDeleted, false)
+                .eq(DocumentEntity::getStatus, DocumentStatus.PROCESSING.name())
+                .set(DocumentEntity::getStatus, status.name())
+                .set(DocumentEntity::getFailureReason, reason)
+                .set(DocumentEntity::getProcessedAt, now)
+                .set(DocumentEntity::getUpdatedAt, now)
+        ) == 1;
     }
 
     /**

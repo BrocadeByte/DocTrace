@@ -2,7 +2,6 @@ package com.doctrace.rag.document.service;
 
 import com.doctrace.rag.ingestion.service.DocumentIngestionAsyncService;
 import lombok.extern.slf4j.Slf4j;
-import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
@@ -39,7 +38,7 @@ public class DocumentIngestionAsyncListener {
      * 处理文档摄入请求事件。
      *
      * <p>在原始事务提交后异步执行，确保此时文档记录已在数据库可见。
-     * 若 ETL 失败，由 {@link DocumentIngestionAsyncService#recover} 进行兜底。
+     * 在事务代理之外捕获异常，确保处理事务已回滚，再单独提交失败状态。
      *
      * @param event 文档摄入请求事件（包含 documentId 和 groupId）
      */
@@ -47,6 +46,11 @@ public class DocumentIngestionAsyncListener {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void handle(DocumentIngestionRequestedEvent event) {
         log.info("收到文档异步ETL事件(事务已提交): documentId={}, groupId={}", event.documentId(), event.groupId());
-        documentIngestionAsyncService.ingestDocument(event.documentId(), event.groupId());
+        try {
+            documentIngestionAsyncService.ingestDocument(event.documentId(), event.groupId());
+        } catch (RuntimeException exception) {
+            log.error("异步文档ETL失败: documentId={}, groupId={}", event.documentId(), event.groupId(), exception);
+            documentIngestionAsyncService.recover(exception, event.documentId(), event.groupId());
+        }
     }
 }

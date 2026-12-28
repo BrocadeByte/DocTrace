@@ -50,7 +50,11 @@ public class DocumentDeleteService {
             throw new BusinessException("文档不存在或已删除");
         }
         vectorIngestionService.deleteDocumentVectors(documentId);
-        elasticsearchChunkIndexService.deleteDocumentChunks(documentId);
+        try {
+            elasticsearchChunkIndexService.deleteDocumentChunks(documentId);
+        } catch (RuntimeException exception) {
+            log.warn("文档已软删除，ES 索引清理失败: documentId={}", documentId, exception);
+        }
         log.info("文档软删除完成: groupId={}, documentId={}", groupId, documentId);
     }
 
