@@ -1,9 +1,12 @@
 # Caddy 托管前端并代理 API。其他服务只通过 Compose 网络访问。
+# 已有数据卷会保留初始化时的 postgresql.conf，显式指定服务端时区。
 services:
   db:
     image: pgvector/pgvector:pg16
+    command: ["postgres", "-c", "timezone=Asia/Shanghai", "-c", "log_timezone=Asia/Shanghai"]
     restart: unless-stopped
     environment:
+      TZ: Asia/Shanghai
       POSTGRES_USER: ${DT_DB_USER:?required}
       POSTGRES_DB: doctrace
       POSTGRES_PASSWORD: ${DT_DB_PASSWORD:?missing database password}
@@ -61,6 +64,8 @@ services:
       storage:
         condition: service_healthy
     environment:
+      TZ: Asia/Shanghai
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Shanghai"
       SPRING_PROFILES_ACTIVE: dev
       ARGUS_RAG_DEV_ADMIN_USERNAME: ${DT_ADMIN_USERNAME:-admin}
       ARGUS_RAG_DEV_ADMIN_USER_CODE: ${DT_ADMIN_USERNAME:-admin}

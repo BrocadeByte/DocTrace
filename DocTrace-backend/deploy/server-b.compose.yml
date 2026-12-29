@@ -41,6 +41,8 @@ services:
     command: >
       sh -c "mvn -q -Dmaven.test.skip=true spring-boot:run"
     environment:
+      TZ: Asia/Shanghai
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Shanghai"
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       DB_URL: "${DB_URL:?required}"
       SERVER_PORT: "${SERVER_PORT:-8080}"

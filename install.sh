@@ -20,6 +20,7 @@ app="$dir/app"
 work=
 rollback_dir=
 switch_backup=
+switch_db_timezone=false
 paused_services=()
 https_host=
 https_mode=
@@ -186,7 +187,7 @@ configure_admin() {
 }
 
 db_query() {
-    compose exec -T db sh -c 'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+    compose exec -T db sh -c 'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' sh "$@"
 }
 
 # 失败重试继续使用原文件。旧安装及成功后的重启不再初始化。
@@ -776,9 +777,93 @@ ensure_config_key() {
     info '已在 secrets.env 中补充 AI 配置加密密钥，请妥善备份'
 }
 
-# 仅放行已知的入口、管理员和 AI 配置变量变化。
+# 旧后端停止后一次读取，不保存标题或正文。只允许校正切换时仍为原值的字段。
+snapshot_chat_times() {
+    db_query <<'SQL'
+SET DateStyle = 'ISO, YMD';
+COPY (
+    SELECT 'message', id, created_at, updated_at, NULL::timestamp FROM assistant_messages
+    UNION ALL
+    SELECT 'session', id, created_at, updated_at, last_message_at FROM assistant_sessions
+    UNION ALL
+    SELECT 'context', session_id, NULL, updated_at, NULL FROM assistant_session_contexts
+) TO STDOUT;
+SQL
+}
+
+chat_time() {
+    local mode=$1 tag snapshot sql
+    [[ -s $dir/previous-release ]] || die '没有升级记录'
+    read -r tag < "$dir/previous-release"
+    [[ $tag =~ ^release-[a-zA-Z0-9-]+$ ]] || die '升级记录无效'
+    snapshot="$dir/$tag/chat-times.tsv"
+    [[ -f $snapshot && ! -L $snapshot ]] || die '上次升级没有 UTC 聊天快照，未修改数据'
+    [[ $(db_query <<< 'SHOW TimeZone;') == Asia/Shanghai ]] || die '请先完成北京时间升级'
+    info "使用时间快照 $snapshot"
+    case "$mode" in
+        preview)
+            info '所有用户的历史记录数，随后列出最近 10 条消息的 ID、原时间、北京时间和当前值'
+            sql="SELECT kind, count(*) FROM original GROUP BY kind ORDER BY kind;
+                 SELECT o.id, o.created_at AS original_time, o.created_at + interval '8 hours' AS beijing_time, m.created_at AS current_value
+                 FROM original o JOIN assistant_messages m USING (id)
+                 WHERE o.kind='message' ORDER BY o.id DESC LIMIT 10;"
+            ;;
+        apply|undo)
+            # 撤销时只匹配上次校正后的值。新消息、后续活跃会话的最新时间均保留。
+            sql="SET LOCAL lock_timeout='5s';
+                 CREATE TEMP VIEW changes AS SELECT *, interval '8 hours' AS delta FROM original;"
+            if [[ $mode == undo ]]; then
+                sql="SET LOCAL lock_timeout='5s';
+                     CREATE TEMP VIEW changes AS
+                     SELECT kind, id, created_at + interval '8 hours' AS created_at,
+                            updated_at + interval '8 hours' AS updated_at,
+                            last_message_at + interval '8 hours' AS last_message_at,
+                            interval '-8 hours' AS delta FROM original;"
+            fi
+            sql+="
+                WITH changed AS (
+                    UPDATE assistant_sessions s SET
+                        created_at = CASE WHEN s.created_at=o.created_at THEN s.created_at+delta ELSE s.created_at END,
+                        updated_at = CASE WHEN s.updated_at=o.updated_at THEN s.updated_at+delta ELSE s.updated_at END,
+                        last_message_at = CASE WHEN s.last_message_at=o.last_message_at THEN s.last_message_at+delta ELSE s.last_message_at END
+                    FROM changes o WHERE o.kind='session' AND s.id=o.id AND
+                        (s.created_at=o.created_at OR s.updated_at=o.updated_at OR s.last_message_at=o.last_message_at)
+                    RETURNING 1
+                ) SELECT '会话', count(*) FROM changed;
+                WITH changed AS (
+                    UPDATE assistant_messages m SET
+                        created_at = CASE WHEN m.created_at=o.created_at THEN m.created_at+delta ELSE m.created_at END,
+                        updated_at = CASE WHEN m.updated_at=o.updated_at THEN m.updated_at+delta ELSE m.updated_at END
+                    FROM changes o WHERE o.kind='message' AND m.id=o.id AND
+                        (m.created_at=o.created_at OR m.updated_at=o.updated_at)
+                    RETURNING 1
+                ) SELECT '消息', count(*) FROM changed;
+                WITH changed AS (
+                    UPDATE assistant_session_contexts c SET updated_at=c.updated_at+delta
+                    FROM changes o WHERE o.kind='context' AND c.session_id=o.id AND c.updated_at=o.updated_at
+                    RETURNING 1
+                ) SELECT '上下文', count(*) FROM changed;"
+            ;;
+        *) die '用法：bash install.sh chat-time [preview|apply|undo]' ;;
+    esac
+    # psql -1 将 COPY 与所有更新放在同一个事务里，任意一条失败即回滚。
+    db_query -1 -c "SET LOCAL DateStyle='ISO, YMD';
+        CREATE TEMP TABLE original (kind text, id bigint, created_at timestamp,
+            updated_at timestamp, last_message_at timestamp, PRIMARY KEY (kind,id)) ON COMMIT DROP;" \
+        -c 'COPY original FROM STDIN' -c "$sql" < "$snapshot"
+}
+
+# 仅放行已知的入口、管理员、AI 配置与时区变化。
 normalize_compose() {
     sed -e '/^#/d' -e 's/^  web:$/  caddy:/' \
+        -e '/^  db:$/,/^  search:$/ {
+            /^    command: \["postgres", "-c", "timezone=Asia\/Shanghai", "-c", "log_timezone=Asia\/Shanghai"\]$/d
+            /^      TZ: Asia\/Shanghai$/d
+        }' \
+        -e '/^  backend:$/,/^  caddy:$/ {
+            /^      TZ: Asia\/Shanghai$/d
+            /^      JAVA_TOOL_OPTIONS: "-Duser\.timezone=Asia\/Shanghai"$/d
+        }' \
         -e '/^      DOCTRACE_CONFIG_KEY: ${DT_CONFIG_KEY:-}$/d' \
         -e '/^      DOCTRACE_TRUSTED_AI_ORIGINS: ${DT_TRUSTED_AI_ORIGINS:-}$/d' \
         -e '/^      ARGUS_RAG_DEV_ADMIN_/d' \
@@ -831,6 +916,10 @@ pin_images() {
     done
 }
 
+uses_beijing_time() {
+    grep -Fq '"timezone=Asia/Shanghai"' "$1/compose.yaml"
+}
+
 activate_images() {
     local tag=$1 service
     local -a services=(backend caddy)
@@ -839,6 +928,14 @@ activate_images() {
         docker image tag "$project-$service:$tag" "$project-$service:latest" || return 1
     done
     if [[ ${services[1]} == web && -n $https_host ]]; then services+=(caddy); fi
+    if [[ $switch_db_timezone == true ]]; then
+        # 恢复旧版时也必须先让数据库回到与后端一致的配置。
+        compose up -d --no-build --pull never --no-deps --wait --wait-timeout 420 db || return 1
+        if uses_beijing_time "$app" && [[ $(db_query <<< 'SHOW TimeZone;') != Asia/Shanghai ]]; then
+            printf 'PostgreSQL 会话时区未切换到 Asia/Shanghai，请检查数据库和角色级时区设置。\n' >&2
+            return 1
+        fi
+    fi
     compose up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 420 "${services[@]}"
 }
 
@@ -856,6 +953,7 @@ recover_release() {
     if [[ -d $work/original ]]; then
         if [[ -d $app ]]; then
             stop_old_entry || true
+            if [[ $switch_db_timezone == true ]]; then compose stop backend || return 1; fi
             mv "$app" "$work/failed" || return 1
         fi
         mv "$work/original" "$app" || return 1
@@ -917,6 +1015,19 @@ switch_release() {
     info '切换前后端并检查网页和 API'
     switch_backup=$backup
     stop_old_entry
+    if uses_beijing_time "$app"; then
+        uses_beijing_time "$work/app" || switch_db_timezone=true
+    elif uses_beijing_time "$work/app"; then
+        switch_db_timezone=true
+    fi
+    if [[ $switch_db_timezone == true ]]; then
+        local old_offset
+        old_offset=$(compose exec -T backend date +%z)
+        compose stop backend
+        if [[ $action == update && $old_offset == +0000 ]]; then
+            snapshot_chat_times > "$backup/chat-times.tsv"
+        fi
+    fi
     mv "$app" "$work/original"
     mv "$work/app" "$app"
     mv "$work/install.sh" "$dir/install.sh"
@@ -932,6 +1043,9 @@ switch_release() {
         app="$backup/app" compose rm -f caddy || printf '已停用的 Caddy 容器未清理。\n' >&2
     fi
     info "版本切换成功，当前版本 $(version_of "$app")"
+    if [[ -f $backup/chat-times.tsv ]]; then
+        info "已保存切换前的聊天时间，尚未修改历史数据。可执行 bash $dir/install.sh chat-time preview"
+    fi
     if [[ $action == update ]]; then
         info '应用已更新，正在检查系统管理员'
         setup_missing_admin
@@ -940,8 +1054,8 @@ switch_release() {
 
 main() {
     case "$action" in
-        -h|--help|help) echo 'bash install.sh [install|update|rollback|backup|version|init-admin|migrate-caddy|enable-https|repair-storage|start|stop|restart|status|logs]'; return ;;
-        install|update|rollback|backup|version|init-admin|migrate-caddy|enable-https|repair-storage|start|stop|restart|status|logs) ;;
+        -h|--help|help) echo 'bash install.sh [install|update|rollback|backup|version|chat-time [preview|apply|undo]|init-admin|migrate-caddy|enable-https|repair-storage|start|stop|restart|status|logs]'; return ;;
+        install|update|rollback|backup|version|chat-time|init-admin|migrate-caddy|enable-https|repair-storage|start|stop|restart|status|logs) ;;
         *) die '未知命令，请用 --help 查看用法' ;;
     esac
     [[ $(uname -s) == Linux ]] || die '请在 Linux 主机运行'
@@ -993,6 +1107,7 @@ main() {
     fi
     export COMPOSE_PARALLEL_LIMIT=1
     case "$action" in
+        chat-time) require_live_install; chat_time "${2:-preview}"; return ;;
         update|rollback|backup|init-admin)
             require_live_install
             if [[ $action == init-admin ]]; then setup_missing_admin; return; fi

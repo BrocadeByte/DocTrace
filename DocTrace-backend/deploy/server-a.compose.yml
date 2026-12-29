@@ -1,9 +1,11 @@
 services:
   postgres:
     image: pgvector/pgvector:pg16
+    command: ["postgres", "-c", "timezone=Asia/Shanghai", "-c", "log_timezone=Asia/Shanghai"]
     container_name: argus-rag-postgres
     restart: unless-stopped
     environment:
+      TZ: Asia/Shanghai
       POSTGRES_DB: ${POSTGRES_DB:-argus_rag}
       POSTGRES_USER: ${POSTGRES_USER:?required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
