@@ -4,7 +4,6 @@ import com.doctrace.rag.assistant.mapper.AssistantMessageMapper;
 import com.doctrace.rag.assistant.mapper.AssistantSessionContextMapper;
 import com.doctrace.rag.assistant.mapper.AssistantSessionMapper;
 import com.doctrace.rag.assistant.model.entity.AssistantMessageEntity;
-import com.doctrace.rag.assistant.model.entity.AssistantSessionContextEntity;
 import com.doctrace.rag.common.exception.BusinessException;
 import com.doctrace.rag.settings.AiRuntime;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -27,13 +26,6 @@ public class AssistantContextManager {
         this.contexts = contexts;
         this.budget = budget;
         this.json = json;
-    }
-
-    public ChatModel forSchedule(ChatModel model, Long session) {
-        var snapshot = model instanceof AiRuntime live ? live.current() : null;
-        return new ContextChatModel(snapshot == null ? model : snapshot.chat(),
-                snapshot == null ? budget : snapshot.contextBudget(),
-                new ConversationHistory(session, null, null, null, java.util.List.of(), json));
     }
 
     public ChatModel forRun(ChatModel model, Long user, Long session, boolean web) {

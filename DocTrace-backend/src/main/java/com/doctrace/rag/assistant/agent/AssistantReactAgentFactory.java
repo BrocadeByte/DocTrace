@@ -74,8 +74,8 @@ public class AssistantReactAgentFactory {
             AssistantClarification confirmed, WebTools web, AssistantScheduleTool schedules, boolean scheduled,
             AssistantReplyGuard guard
     ) {
-        var model = scheduled ? contexts.forSchedule(chatModel, sessionId)
-                : contexts.forRun(chatModel, userId, sessionId, web != null);
+        // 定时执行沿用任务绑定会话的历史和摘要，工具权限仍由本轮执行方式决定。
+        var model = contexts.forRun(chatModel, userId, sessionId, web != null);
         com.alibaba.cloud.ai.graph.agent.Builder builder = ReactAgent.builder()
                 .name("assistant_chat_agent")
                 .model(model)
