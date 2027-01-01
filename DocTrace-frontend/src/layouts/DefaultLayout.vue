@@ -87,6 +87,7 @@ const activeMenu = computed(() => {
   if (path.startsWith('/app/assistant')) return 'assistant'
   if (path.startsWith('/app/groups')) return 'groups'
   if (path.startsWith('/app/admin/ai-settings')) return 'ai-settings'
+  if (path.startsWith('/app/admin/homepage')) return 'homepage'
   if (path.startsWith('/app/admin/metrics')) return 'metrics'
   if (path.startsWith('/app/admin')) return 'admin'
   if (path.startsWith('/app/settings')) return 'settings'
@@ -160,6 +161,13 @@ const allBottomItems = [
     label: 'AI 服务',
     icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 7h9m5 0h4M3 17h4m5 0h9"/><circle cx="14.5" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/></svg>',
     path: '/app/admin/ai-settings',
+    roles: ['ADMIN'] as const,
+  },
+  {
+    key: 'homepage',
+    label: '首页管理',
+    icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M10 9v11"/></svg>',
+    path: '/app/admin/homepage',
     roles: ['ADMIN'] as const,
   },
   {
