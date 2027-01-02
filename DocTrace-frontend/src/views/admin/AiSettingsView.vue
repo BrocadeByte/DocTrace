@@ -1,7 +1,16 @@
 <script setup lang="ts">
+import AdminHeader from './AdminHeader.vue'
 import { computed, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import http, { extractApiError, type ApiResponse } from '@/api/http'
+
+const icons = {
+  CHAT: 'M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-6 4V5a1 1 0 0 1 1-1ZM8 9h8m-8 4h5',
+  CONTEXT: 'M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5',
+  WEB: 'M2 12h20M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20M12 2q-8 10 0 20 8-10 0-20',
+  VISION: 'M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M16 8a1 1 0 1 0 0 2 1 1 0 1 0 0-2',
+  PRICING: 'M3 4h18v16H3zM3 9h18M8 15h3',
+}
 
 const tabs = {
   CHAT: ['对话模型', '用于知识库问答、AI 助手和摘要。已开始的请求会继续使用原模型。'],
@@ -171,166 +180,174 @@ onMounted(() => run('load'))
 
 <template>
   <section class="ai-page">
-    <header>
-      <div>
-        <h1>AI 服务</h1>
-        <p>管理全站模型和联网服务。向量模型及其密钥由部署环境管理。</p>
-      </div>
-      <button :disabled="!!busy" @click="run('load')">{{ busy === 'load' ? '读取中…' : '刷新' }}</button>
-    </header>
+    <AdminHeader title="AI 服务" description="配置全站模型与联网搜索。向量模型及其密钥由部署环境管理。"
+      :busy="!!busy" @refresh="run('load')" />
     <p v-if="settings && !settings.writable" class="warning">当前为只读模式，请在部署环境中设置 DOCTRACE_CONFIG_KEY 后重启后端。</p>
-    <nav aria-label="服务类别">
-      <button v-for="(tab, id) in tabs" :key="id" :aria-pressed="section === id" :disabled="!!busy"
-        @click="section !== id && canDiscard() && open(id)">{{ tab[0] }}</button>
-    </nav>
-    <form v-if="settings && saved && (form || budget)" :key="section" @submit.prevent="run('save')" @input="message = ''">
-      <fieldset :disabled="!!busy || !settings.writable">
-        <div class="row">
-          <h2>{{ tabs[section][0] }}</h2>
-          <span class="tag" :class="{ custom: saved.overridden }">{{ saved.overridden ? '后台配置' : '默认配置' }}</span>
-        </div>
-        <p>{{ tabs[section][1] }}</p>
-        <template v-if="budget && preview">
-          <div class="row wrap presets">
-            <span>快速设置</span>
-            <button type="button" @click="preset(24000, 6000, 2000)">节省成本</button>
-            <button type="button" @click="preset(48000, 12000, 3000)">均衡</button>
-            <button type="button" @click="preset(96000, 24000, 5000)">长对话</button>
-            <small>仅调整压缩上限、保留量和摘要长度</small>
+    <div class="service-layout">
+      <nav class="admin-tabs" aria-label="服务类别">
+        <button v-for="(tab, id) in tabs" :key="id" :aria-pressed="section === id" :disabled="!!busy"
+          @click="section !== id && canDiscard() && open(id)">
+          <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+            <path :d="icons[id]" />
+          </svg>
+          {{ tab[0] }}
+        </button>
+      </nav>
+      <form v-if="settings && saved && (form || budget)" :key="section" @submit.prevent="run('save')" @input="message = ''">
+        <fieldset :disabled="!!busy || !settings.writable">
+          <div class="row">
+            <h2>{{ tabs[section][0] }}</h2>
+            <span class="tag" :class="{ custom: saved.overridden }">{{ saved.overridden ? '后台配置' : '默认配置' }}</span>
           </div>
-          <div class="fields">
-            <label>模型上下文窗口
-              <input v-model.number="budget.window" type="number" min="1" required />
-              <small>请按 {{ settings.sections.CHAT.config.model }} 的实际容量填写。</small>
-            </label>
-            <label>自动压缩触发上限
-              <input v-model.number="budget.maxTokens" type="number" min="1" required />
-              <small>达到阈值先清理已读的工具结果，仍超限再压缩历史。</small>
-            </label>
-            <label>近期历史保留量
-              <input v-model.number="budget.retainTokens" type="number" min="0" required />
-              <small>优先保留最近完整轮次，空间不足时可能继续压缩。</small>
-            </label>
-            <label>摘要最大长度
-              <input v-model.number="budget.summaryTokens" type="number" min="1" required />
-              <small>每次合并旧摘要和新增历史时的输出上限。</small>
-            </label>
-          </div>
-          <details>
-            <summary>高级设置</summary>
-            <div class="fields metrics">
-              <label>窗口使用比例（%）<input v-model.number="percentage" type="number" min="0.000001" max="100" step="any" required /></label>
-              <label>模型输出预留<input v-model.number="budget.outputReserve" type="number" min="1" required /></label>
-              <label>安全余量<input v-model.number="budget.headroom" type="number" min="0" required /></label>
+          <p>{{ tabs[section][1] }}</p>
+          <template v-if="budget && preview">
+            <div class="row wrap presets">
+              <span>快速设置</span>
+              <button type="button" @click="preset(24000, 6000, 2000)">节省成本</button>
+              <button type="button" @click="preset(48000, 12000, 3000)">均衡</button>
+              <button type="button" @click="preset(96000, 24000, 5000)">长对话</button>
+              <small>仅调整压缩上限、保留量和摘要长度</small>
             </div>
-          </details>
-          <div aria-live="polite">
-            <p v-if="preview.error" class="warning">{{ preview.error }}</p>
-            <div v-else class="preview">
+            <div class="fields">
+              <label>模型上下文窗口
+                <input v-model.number="budget.window" type="number" min="1" required />
+                <small>请按 {{ settings.sections.CHAT.config.model }} 的实际容量填写。</small>
+              </label>
+              <label>自动压缩触发上限
+                <input v-model.number="budget.maxTokens" type="number" min="1" required />
+                <small>达到阈值先清理已读的工具结果，仍超限再压缩历史。</small>
+              </label>
+              <label>近期历史保留量
+                <input v-model.number="budget.retainTokens" type="number" min="0" required />
+                <small>优先保留最近完整轮次，空间不足时可能继续压缩。</small>
+              </label>
+              <label>摘要最大长度
+                <input v-model.number="budget.summaryTokens" type="number" min="1" required />
+                <small>每次合并旧摘要和新增历史时的输出上限。</small>
+              </label>
+            </div>
+            <details>
+              <summary>高级设置</summary>
               <div class="fields metrics">
-                <div>实际压缩阈值<strong>{{ preview.limit?.toLocaleString() }}</strong></div>
-                <div>历史目标预算<strong>{{ preview.history?.toLocaleString() }}</strong></div>
-                <div>阈值占窗口比例<strong>{{ preview.share }}%</strong></div>
+                <label>窗口使用比例（%）<input v-model.number="percentage" type="number" min="0.000001" max="100" step="any" required /></label>
+                <label>模型输出预留<input v-model.number="budget.outputReserve" type="number" min="1" required /></label>
+                <label>安全余量<input v-model.number="budget.headroom" type="number" min="0" required /></label>
               </div>
-              <p v-if="preview.reason">受{{ preview.reason }}限制，实际阈值低于填写的上限。</p>
-              <small>长度单位为 Token。预览按默认输出预留计算，单次请求预留更多输出时阈值会降低。</small>
+            </details>
+            <div aria-live="polite">
+              <p v-if="preview.error" class="warning">{{ preview.error }}</p>
+              <div v-else class="preview">
+                <div class="fields metrics">
+                  <div>实际压缩阈值<strong>{{ preview.limit?.toLocaleString() }}</strong></div>
+                  <div>历史目标预算<strong>{{ preview.history?.toLocaleString() }}</strong></div>
+                  <div>阈值占窗口比例<strong>{{ preview.share }}%</strong></div>
+                </div>
+                <p v-if="preview.reason">受{{ preview.reason }}限制，实际阈值低于填写的上限。</p>
+                <small>长度单位为 Token。预览按默认输出预留计算，单次请求预留更多输出时阈值会降低。</small>
+              </div>
             </div>
-          </div>
-        </template>
-        <template v-else-if="form">
-        <label v-if="section === 'WEB' || section === 'VISION'" class="toggle">
-          <input v-model="form.enabled" type="checkbox" />
-          启用{{ section === 'WEB' ? ' You.com 搜索与网页阅读' : '图片识别' }}
-        </label>
-        <template v-if="section === 'PRICING'">
-          <div class="rates">
-            <div class="rate"><b>模型名称</b><b>普通输入</b><b>缓存命中</b><b>输出单价</b><span /></div>
-            <div v-for="(row, i) in form.rates" :key="i" class="rate">
-              <input v-model.trim="row.model" aria-label="模型名称" :readonly="i === 0" required maxlength="64" />
-              <input v-model.number="row.input" aria-label="输入单价" type="number" min="0" max="10000000" step="0.00001" required />
-              <input v-model.number="row.cachedInput" aria-label="缓存命中单价" type="number" min="0" max="10000000" step="0.00001" placeholder="同输入" />
-              <input v-model.number="row.output" aria-label="输出单价" type="number" min="0" max="10000000" step="0.00001" required />
-              <button type="button" class="plain" :disabled="i === 0" @click="form.rates.splice(i, 1); message = ''">移除</button>
-            </div>
-          </div>
-          <div class="row wrap">
-            <button type="button" :disabled="form.rates.length >= 100" @click="form.rates.push({ model: '', input: '', output: '' }); message = ''">＋ 添加模型</button>
-            <p>未匹配到模型名时使用 * 的费率。</p>
-          </div>
-        </template>
-        <div v-else-if="form.enabled" class="fields">
-          <label v-if="section === 'CHAT'">接口类型
-            <select v-model="form.provider" @change="form.url = form.provider === 'openai' ? 'https://api.openai.com' : 'https://dashscope.aliyuncs.com'; form.key = ''">
-              <option value="openai">OpenAI 兼容接口</option>
-              <option value="dashscope">DashScope 原生接口</option>
-            </select>
-          </label>
-          <label v-if="section === 'VISION'">接口类型
-            <select v-model="form.provider" @change="form.key = ''">
-              <option value="reuse">复用对话服务的地址和密钥</option>
-              <option value="openai">独立 OpenAI 兼容接口</option>
-            </select>
-          </label>
-          <label v-if="section !== 'WEB'">模型名称
-            <input v-model.trim="form.model" maxlength="64" :required="form.provider !== 'reuse'" :placeholder="form.provider === 'reuse' ? '留空使用对话模型' : '填写供应商提供的模型名'" />
-          </label>
-          <template v-if="form.provider !== 'reuse'">
-            <label class="wide">{{ section === 'WEB' ? '搜索接口 URL' : '基础 URL' }}
-              <input v-model.trim="form.url" type="url" required placeholder="https://" maxlength="512" />
-              <small v-if="form.provider === 'openai'">系统自动追加 /v1/chat/completions。</small>
-            </label>
-            <label v-if="section === 'WEB'" class="wide">网页阅读接口 URL
-              <input v-model.trim="form.fetchUrl" type="url" required maxlength="512" />
-            </label>
-            <label :class="{ wide: section !== 'CHAT' }">API Key
-              <input v-model="form.key" type="password" autocomplete="new-password" :required="!retainKey"
-                :placeholder="retainKey ? '已配置，留空保留原密钥' : '请输入 API Key'" />
-              <small>更换服务地址或供应商后需重新输入。</small>
-            </label>
           </template>
-          <label v-if="section === 'CHAT'">Temperature
-            <input v-model.number="form.temperature" type="number" min="0" max="2" step="any" placeholder="使用模型默认值" />
-            <small>范围 0–2，具体取值以模型支持为准。</small>
+          <template v-else-if="form">
+          <label v-if="section === 'WEB' || section === 'VISION'" class="toggle">
+            <input v-model="form.enabled" type="checkbox" />
+            启用{{ section === 'WEB' ? ' You.com 搜索与网页阅读' : '图片识别' }}
           </label>
-        </div>
-        <p v-if="section === 'CHAT' && settings.sections.VISION.config.enabled && settings.sections.VISION.config.provider === 'reuse'" class="hint">
-          视觉服务正在复用对话接口。请确认新服务支持图片识别，保存后可前往视觉模型页测试。
-        </p>
-        <p v-if="probe" class="hint">测试和保存都会发起真实请求，可能产生费用。{{ section === 'WEB' ? '将搜索并读取 example.com。' : '请确认服务地址可信。' }}</p>
-        <label v-if="switching" class="capacity">目标模型支持的上下文窗口（Token）
-          <input v-model.number="modelWindow" type="number" min="1" max="2147483647" required />
-          <small>按供应商说明填写。若小于当前配置的 {{ settings.sections.CONTEXT.config.window }}，请先在上下文管理中调小窗口。</small>
-        </label>
-        </template>
-        <footer>
-          <button v-if="saved.overridden" type="button" class="plain" @click="run('reset')">恢复默认</button>
-          <button v-if="probe" type="button" @click="run('test')">{{ busy === 'test' ? '测试中…' : '测试连接' }}</button>
-          <button type="submit" class="primary" :disabled="!!preview?.error">{{ busy === 'save' ? '保存中…' : probe ? '验证并保存' : budget ? '保存并生效' : '保存配置' }}</button>
-        </footer>
-      </fieldset>
-    </form>
-    <p v-if="message" role="status" :class="failed ? 'warning' : 'success'">{{ message }}</p>
+          <template v-if="section === 'PRICING'">
+            <div class="rates">
+              <div class="rate"><b>模型名称</b><b>普通输入</b><b>缓存命中</b><b>输出单价</b><span /></div>
+              <div v-for="(row, i) in form.rates" :key="i" class="rate">
+                <label><span>模型名称</span><input v-model.trim="row.model" aria-label="模型名称" :readonly="i === 0" required maxlength="64" /></label>
+                <label><span>普通输入</span><input v-model.number="row.input" aria-label="输入单价" type="number" min="0" max="10000000" step="0.00001" required /></label>
+                <label><span>缓存命中</span><input v-model.number="row.cachedInput" aria-label="缓存命中单价" type="number" min="0" max="10000000" step="0.00001" placeholder="同输入" /></label>
+                <label><span>输出单价</span><input v-model.number="row.output" aria-label="输出单价" type="number" min="0" max="10000000" step="0.00001" required /></label>
+                <button type="button" class="plain" :disabled="i === 0" @click="form.rates.splice(i, 1); message = ''">移除</button>
+              </div>
+            </div>
+            <div class="row wrap">
+              <button type="button" :disabled="form.rates.length >= 100" @click="form.rates.push({ model: '', input: '', output: '' }); message = ''">＋ 添加模型</button>
+              <p>未匹配到模型名时使用 * 的费率。</p>
+            </div>
+          </template>
+          <div v-else-if="form.enabled" class="fields">
+            <label v-if="section === 'CHAT'">接口类型
+              <select v-model="form.provider" @change="form.url = form.provider === 'openai' ? 'https://api.openai.com' : 'https://dashscope.aliyuncs.com'; form.key = ''">
+                <option value="openai">OpenAI 兼容接口</option>
+                <option value="dashscope">DashScope 原生接口</option>
+              </select>
+            </label>
+            <label v-if="section === 'VISION'">接口类型
+              <select v-model="form.provider" @change="form.key = ''">
+                <option value="reuse">复用对话服务的地址和密钥</option>
+                <option value="openai">独立 OpenAI 兼容接口</option>
+              </select>
+            </label>
+            <label v-if="section !== 'WEB'">模型名称
+              <input v-model.trim="form.model" maxlength="64" :required="form.provider !== 'reuse'" :placeholder="form.provider === 'reuse' ? '留空使用对话模型' : '填写供应商提供的模型名'" />
+            </label>
+            <template v-if="form.provider !== 'reuse'">
+              <label class="wide">{{ section === 'WEB' ? '搜索接口 URL' : '基础 URL' }}
+                <input v-model.trim="form.url" type="url" required placeholder="https://" maxlength="512" />
+                <small v-if="form.provider === 'openai'">系统自动追加 /v1/chat/completions。</small>
+              </label>
+              <label v-if="section === 'WEB'" class="wide">网页阅读接口 URL
+                <input v-model.trim="form.fetchUrl" type="url" required maxlength="512" />
+              </label>
+              <label :class="{ wide: section !== 'CHAT' }">API Key
+                <input v-model="form.key" type="password" autocomplete="new-password" :required="!retainKey"
+                  :placeholder="retainKey ? '已配置，留空保留原密钥' : '请输入 API Key'" />
+                <small>更换服务地址或供应商后需重新输入。</small>
+              </label>
+            </template>
+            <label v-if="section === 'CHAT'">Temperature
+              <input v-model.number="form.temperature" type="number" min="0" max="2" step="any" placeholder="使用模型默认值" />
+              <small>范围 0–2，具体取值以模型支持为准。</small>
+            </label>
+          </div>
+          <p v-if="section === 'CHAT' && settings.sections.VISION.config.enabled && settings.sections.VISION.config.provider === 'reuse'" class="hint">
+            视觉服务正在复用对话接口。请确认新服务支持图片识别，保存后可前往视觉模型页测试。
+          </p>
+          <p v-if="probe" class="hint">测试和保存都会发起真实请求，可能产生费用。{{ section === 'WEB' ? '将搜索并读取 example.com。' : '请确认服务地址可信。' }}</p>
+          <label v-if="switching" class="capacity">目标模型支持的上下文窗口（Token）
+            <input v-model.number="modelWindow" type="number" min="1" max="2147483647" required />
+            <small>按供应商说明填写。若小于当前配置的 {{ settings.sections.CONTEXT.config.window }}，请先在上下文管理中调小窗口。</small>
+          </label>
+          </template>
+          <footer>
+            <button v-if="saved.overridden" type="button" class="plain" @click="run('reset')">恢复默认</button>
+            <button v-if="probe" type="button" @click="run('test')">{{ busy === 'test' ? '测试中…' : '测试连接' }}</button>
+            <button type="submit" class="primary" :disabled="!!preview?.error">{{ busy === 'save' ? '保存中…' : probe ? '验证并保存' : budget ? '保存并生效' : '保存配置' }}</button>
+          </footer>
+        </fieldset>
+      </form>
+      <p v-if="message" role="status" :class="failed ? 'warning' : 'success'">{{ message }}</p>
+    </div>
   </section>
 </template>
 
+<style scoped src="./admin.css"></style>
 <style scoped>
-.ai-page { max-width: 900px; margin: 0 auto; color: var(--text-primary); font-size: 14px; }
-header, .row, footer, nav { display: flex; align-items: center; gap: 12px; }
-header { justify-content: space-between; margin-bottom: 24px; }
-h1 { font-size: 24px; font-weight: 700; }
+.ai-page { color: var(--text-primary); font-size: 14px; }
+.service-layout {
+  display: grid;
+  grid-template-columns: clamp(174px, 18%, 220px) minmax(0, 1fr);
+  gap: 16px 20px;
+  align-items: start;
+}
+.service-layout > [role=status] { grid-column: -2 / -1; margin: 0; }
+.service-layout nav { width: 100%; flex-direction: column; align-items: stretch; padding: 7px; }
+.service-layout nav button { justify-content: flex-start; gap: 12px; padding: 13px 15px; }
+.row, footer { display: flex; align-items: center; gap: 12px; }
 h2 { font-size: 18px; font-weight: 650; }
 p, small { color: var(--text-secondary); line-height: 1.7; font-weight: 400; }
 p { margin: 6px 0 0; font-size: 13px; }
 small { font-size: 12px; }
-nav { gap: 4px; margin-bottom: 18px; flex-wrap: wrap; }
 button, select, input { font: inherit; border: 1px solid var(--border-default); border-radius: 9px; background: var(--surface-white); color: inherit; padding: 9px 13px; min-width: 0; }
 button { cursor: pointer; font-weight: 500; white-space: nowrap; }
-button:hover:enabled, input:focus, select:focus { border-color: var(--brand-primary); outline: none; box-shadow: 0 0 0 3px var(--surface-accent); }
+form button:hover:enabled, input:focus, select:focus { border-color: var(--brand-primary); outline: none; box-shadow: 0 0 0 3px var(--surface-accent); }
 button:disabled { opacity: .55; cursor: default; }
-button.primary { background: var(--brand-primary); border-color: var(--brand-primary); color: white; }
-button.plain, nav button { background: none; color: var(--text-secondary); border-color: transparent; }
-nav button[aria-pressed=true] { background: var(--surface-accent); color: var(--brand-primary-dark); font-weight: 600; }
-form { padding: 28px; border-radius: 16px; background: var(--surface-white); border: 1px solid var(--border-default); }
+button.primary { background: var(--brand-gradient); box-shadow: 0 4px 10px #3558e72b; border-color: transparent; color: white; }
+button.plain { background: none; color: var(--text-secondary); border-color: transparent; }
+form { min-width: 0; padding: 24px 28px; box-shadow: var(--shadow-xs); border-radius: 16px; background: var(--surface-white); border: 1px solid var(--border-default); }
 fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
 .tag { padding: 3px 9px; border-radius: 8px; background: var(--surface-muted); color: var(--text-secondary); font-size: 12px; }
 .tag.custom, .success { color: #087567; background: #e9f8f4; }
@@ -347,7 +364,7 @@ label { display: grid; gap: 7px; font-weight: 550; }
 input, select { width: 100%; font-weight: 400; height: 42px; }
 .toggle { display: flex; align-items: center; cursor: pointer; margin: 24px 0; }
 .toggle input { width: 18px; height: 18px; accent-color: var(--brand-primary); }
-.hint { font-size: 12px; }
+.hint { font-size: 12px; border-left: 3px solid #c3ceff; padding-left: 10px; }
 .warning, .success { padding: 12px 16px; border-radius: 10px; margin: 12px 0; overflow-wrap: anywhere; }
 .warning { color: #a13a22; background: #fff2ea; }
 footer { justify-content: flex-end; padding-top: 20px; margin-top: 20px; border-top: 1px solid var(--border-default); flex-wrap: wrap; }
@@ -355,23 +372,35 @@ footer .plain { margin-right: auto; }
 .rates { grid-template-columns: 1fr; gap: 10px; }
 .rate { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr)) auto; gap: 10px; align-items: center; }
 .rate > :last-child { width: 60px; }
+.rate label { min-width: 0; }
+@media (min-width: 641px) { .rate label span { display: none; } }
 .rate b { font-weight: 550; }
 .wrap { flex-wrap: wrap; }
 @media (min-width: 769px) and (max-height: 820px) {
-  header { margin-bottom: 12px; }
-  nav { margin-bottom: 12px; }
   form { padding: 18px 24px; }
   .fields { margin: 14px 0; gap: 12px 20px; }
   label { gap: 4px; }
   input, select { height: 38px; }
   footer { padding-top: 12px; margin-top: 12px; }
 }
+@media (max-width: 1120px) {
+  .service-layout { grid-template-columns: minmax(0, 1fr); }
+  .service-layout nav { flex-direction: row; padding: 4px; }
+  .service-layout nav button { padding: 10px 8px; gap: 6px; justify-content: center; }
+}
 @media (max-width: 640px) {
   form { padding: 17px; }
   .fields { grid-template-columns: 1fr; gap: 16px; }
-  nav { justify-content: space-between; }
-  nav button, .rate input, footer button, .rate button { padding: 8px 4px; font-size: 13px; }
-  .rate { gap: 5px; font-size: 12px; }
-  .rate > :last-child { width: 38px; }
+  footer button { padding: 8px 12px; font-size: 13px; }
+  .service-layout nav { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); }
+  .service-layout nav button { flex-direction: column; font-size: clamp(10px, 3vw, 12px); padding: 9px 0; }
+  .rate:first-child { display: none; }
+  .rate { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px; background: var(--surface-subtle); border-radius: 12px; }
+  .rate label:first-child { grid-column: span 2; }
+  .rate button { grid-area: 1 / 3; align-self: end; justify-self: end; }
+  .rate input { font-size: 13px; padding: 7px; }
+  .rate label { font-size: 12px; }
+  .metrics { gap: 10px; }
+  .preview strong { font-size: 16px; overflow-wrap: anywhere; }
 }
 </style>

@@ -227,7 +227,7 @@ function formatRelative(ts: number): string {
   font-size: 0.88rem;
   font-weight: 600;
   color: #fff;
-  background: var(--brand-primary);
+  background: var(--brand-gradient);
   border: none;
   border-radius: 10px;
   cursor: pointer;
@@ -237,7 +237,7 @@ function formatRelative(ts: number): string {
 
 .qa-sidebar__new-chat:hover {
   transform: translateY(-1px);
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.25);
+  box-shadow: 0 6px 14px #354bdb24;
 }
 
 .qa-sidebar__new-chat:active {
@@ -348,7 +348,7 @@ function formatRelative(ts: number): string {
 }
 
 .qa-sidebar__item.is-active .qa-sidebar__item-bar {
-  background: linear-gradient(to bottom, var(--brand-primary), var(--brand-accent));
+  background: var(--brand-gradient);
 }
 
 .qa-sidebar__item-body {

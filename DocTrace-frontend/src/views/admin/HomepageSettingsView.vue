@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminHeader from './AdminHeader.vue'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -99,23 +100,22 @@ onUnmounted(() => window.removeEventListener('beforeunload', unload))
 
 <template>
   <section class="studio" v-loading="busy">
-    <header>
-      <div>
-        <h1>首页管理</h1>
-        <p v-if="state">线上版本 {{ state.version ? 'V' + state.version : '默认' }} · {{ label }}</p>
-      </div>
-      <div v-if="snapshot" class="actions">
-        <b>正在预览 V{{ snapshot.version }}</b>
-        <el-button @click="snapshot = undefined">返回编辑</el-button>
-        <el-button type="primary" @click="rollback(snapshot.version)">回滚此版本</el-button>
-      </div>
-      <div v-else-if="state" class="actions">
-        <el-button text @click="save(true, true)">恢复默认首页</el-button>
-        <el-button @click="history()">历史版本</el-button>
-        <el-button @click="save(false)">保存草稿</el-button>
-        <el-button type="primary" @click="save(true)">发布更新</el-button>
-      </div>
-    </header>
+    <AdminHeader title="首页管理"
+      :description="state ? `线上版本 ${state.version ? 'V' + state.version : '默认'} · ${label}` : '正在读取首页配置…'">
+      <template #actions>
+        <div v-if="snapshot" class="actions">
+          <b>正在预览 V{{ snapshot.version }}</b>
+          <el-button @click="snapshot = undefined">返回编辑</el-button>
+          <el-button type="primary" @click="rollback(snapshot.version)">回滚此版本</el-button>
+        </div>
+        <div v-else-if="state" class="actions">
+          <el-button text @click="save(true, true)">恢复默认首页</el-button>
+          <el-button @click="history()">历史版本</el-button>
+          <el-button @click="save(false)">保存草稿</el-button>
+          <el-button type="primary" @click="save(true)">发布更新</el-button>
+        </div>
+      </template>
+    </AdminHeader>
     <div v-if="error" class="error">{{ error }} <el-button link type="primary" @click="load">重新加载</el-button></div>
     <div v-if="state" class="workspace" :class="{ inspecting: snapshot, coding: !snapshot && page.mode === 'HTML' }">
       <aside v-if="!snapshot" class="controls" :inert="busy">
@@ -165,21 +165,22 @@ onUnmounted(() => window.removeEventListener('beforeunload', unload))
 
 <style scoped>
 .studio { display: flex; flex-direction: column; height: calc(100dvh - 120px); min-height: 540px; gap: 20px; }
-header, .actions, .controls :deep(.line), .controls :deep(.pair) { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-header, .actions { flex-wrap: wrap; }
-.actions .el-button { margin: 0; }
-h1 { font-size: 24px; }
+.studio .admin-header { margin: 0; }
+.actions, .controls :deep(.line), .controls :deep(.pair) { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.actions { flex-wrap: wrap; }
+.actions .el-button { margin: 0; height: 38px; border-radius: 10px; font-weight: 550; }
+.actions .el-button--primary { background: var(--brand-gradient); border: none; box-shadow: 0 4px 10px #3558e72b; }
 h2 { font-size: 16px; }
 p, .controls :deep(.help), small, .controls :deep(small) { font-size: 13px; color: var(--text-muted); line-height: 1.7; }
-header p { margin-top: 4px; }
 .error { color: #b42318; font-size: 14px; }
 .workspace { display: grid; grid-template-columns: clamp(330px, 32%, 420px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; gap: 20px; }
 .workspace.coding { grid-template-columns: minmax(350px, 43%) minmax(0, 1fr); }
 .workspace.inspecting { grid-template-columns: minmax(0, 1fr); }
-.controls { display: flex; flex-direction: column; gap: 18px; overflow: auto; padding: 18px; background: white; border: 1px solid var(--border-default); border-radius: 14px; font-size: 13px; }
+.controls { display: flex; flex-direction: column; gap: 18px; overflow: auto; padding: 18px; background: white; border: 1px solid var(--border-default); border-radius: 16px; box-shadow: var(--shadow-xs); font-size: 13px; }
 .controls > * { flex-shrink: 0; }
 .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .modes button { padding: 10px 4px; border-radius: 8px; font-size: 13px; color: var(--text-secondary); background: var(--surface-subtle); border: 1px solid transparent; }
+.modes button:hover { border-color: #c7cafa; }
 .modes button[aria-pressed=true] { color: var(--brand-primary-dark); background: var(--surface-accent); border-color: #c7cafa; font-weight: 600; }
 .controls :deep(.fields) { display: flex; flex-direction: column; gap: 12px; }
 .controls :deep(label:not(.line, .upload)) { display: grid; gap: 5px; min-width: 0; }
@@ -191,12 +192,17 @@ header p { margin-top: 4px; }
 .record { padding: 14px 0; border-bottom: 1px solid var(--border-default); font-size: 14px; overflow-wrap: anywhere; }
 .record p, .record div { margin-top: 6px; }
 .record strong { margin-right: 10px; }
-@media (max-width: 1040px) {
+@media (max-width: 960px) {
   .studio { height: auto; min-height: 0; }
   .workspace, .workspace.coding { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 65vh; }
   .workspace.inspecting { grid-template-rows: 70vh; }
   .controls { max-height: 64vh; }
   .actions { gap: 6px; }
   .actions .el-button { padding: 8px; }
+}
+@media (max-width: 540px) {
+  .actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .actions b { grid-column: 1 / -1; }
+  .controls { padding: 12px; }
 }
 </style>

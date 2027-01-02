@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminHeader from './AdminHeader.vue'
 import { ref, computed, onMounted } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import {
@@ -10,7 +11,6 @@ import {
 } from '@/api/admin-user'
 import { extractApiError } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
-import PageHeaderHero from '@/components/layout/PageHeaderHero.vue'
 
 const authStore = useAuthStore()
 
@@ -39,9 +39,14 @@ const filterTabs: { key: FilterTab; label: string }[] = [
 ]
 
 // ── 计算属性 ──
+const search = ref('')
 const filteredUsers = computed(() => {
-  if (activeFilter.value === 'ALL') return users.value
-  return users.value.filter((u) => u.status === activeFilter.value)
+  const query = search.value.trim().toLowerCase()
+  return users.value.filter((user) => {
+    if (activeFilter.value !== 'ALL' && user.status !== activeFilter.value) return false
+    return !query || [user.displayName, user.username, user.email, '#' + user.userId]
+      .some((field) => field?.toLowerCase().includes(query))
+  })
 })
 
 const activeCount = computed(() => users.value.filter((u) => u.status === 'ACTIVE').length)
@@ -194,20 +199,8 @@ if (typeof window !== 'undefined') {
 <template>
   <div class="user-mgmt-page">
     <!-- ── 页面标题 ── -->
-    <PageHeaderHero
-      eyebrow="系统管理"
-      title="用户管理"
-      description="管理系统用户账号、角色与状态，仅系统管理员可访问"
-    >
-      <template #actions>
-        <button class="action-btn" @click="loadUsers">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
-          刷新
-        </button>
-      </template>
-    </PageHeaderHero>
+    <AdminHeader title="用户管理" description="查看账号和登录记录，管理用户状态。"
+      :busy="isLoading" @refresh="loadUsers" />
 
     <!-- ── 反馈消息 ── -->
     <div v-if="feedbackMsg || errorMsg" class="feedback-area">
@@ -223,20 +216,27 @@ if (typeof window !== 'undefined') {
 
     <template v-else>
       <!-- ── 状态统计标签 ── -->
-      <div class="filter-tabs">
-        <button
-          v-for="tab in filterTabs"
-          :key="tab.key"
-          class="filter-tab"
-          :class="{ 'is-active': activeFilter === tab.key }"
-          type="button"
-          @click="activeFilter = tab.key"
-        >
-          {{ tab.label }}
-          <span v-if="tab.key === 'ALL'" class="tab-count">{{ users.length }}</span>
-          <span v-else-if="tab.key === 'ACTIVE'" class="tab-count tab-count--active">{{ activeCount }}</span>
-          <span v-else-if="tab.key === 'DISABLED'" class="tab-count tab-count--disabled">{{ disabledCount }}</span>
-        </button>
+      <div class="toolbar">
+        <div class="admin-tabs" role="group" aria-label="用户状态">
+          <button
+            v-for="tab in filterTabs"
+            :key="tab.key"
+            :aria-pressed="activeFilter === tab.key"
+            type="button"
+            @click="activeFilter = tab.key"
+          >
+            {{ tab.label }}
+            <span v-if="tab.key === 'ALL'" class="tab-count">{{ users.length }}</span>
+            <span v-else-if="tab.key === 'ACTIVE'" class="tab-count tab-count--active">{{ activeCount }}</span>
+            <span v-else-if="tab.key === 'DISABLED'" class="tab-count tab-count--disabled">{{ disabledCount }}</span>
+          </button>
+        </div>
+        <label class="search">
+          <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
+          </svg>
+          <input v-model="search" type="search" aria-label="搜索用户" placeholder="搜索姓名、账号、邮箱或 ID" />
+        </label>
       </div>
 
       <!-- ── 空状态 ── -->
@@ -247,10 +247,12 @@ if (typeof window !== 'undefined') {
             <path d="M19 19L16 16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
           </svg>
         </div>
-        <h3 v-if="activeFilter === 'ALL'">暂无用户数据</h3>
+        <h3 v-if="search.trim()">未找到匹配的用户</h3>
+        <h3 v-else-if="activeFilter === 'ALL'">暂无用户数据</h3>
         <h3 v-else-if="activeFilter === 'ACTIVE'">暂无正常状态用户</h3>
         <h3 v-else>暂无已禁用用户</h3>
-        <p v-if="activeFilter !== 'ALL'" class="empty-hint">尝试切换筛选条件查看更多用户</p>
+        <button v-if="search.trim()" class="row-btn" @click="search = ''">清除搜索</button>
+        <p v-else-if="activeFilter !== 'ALL'" class="empty-hint">尝试切换筛选条件查看更多用户</p>
       </div>
 
       <!-- ── 用户列表表格 ── -->
@@ -267,19 +269,19 @@ if (typeof window !== 'undefined') {
 
         <!-- 表格行 -->
         <div
-          v-for="(user, idx) in filteredUsers"
+          v-for="user in filteredUsers"
           :key="user.userId"
           class="user-row"
         >
           <!-- 用户信息 -->
           <div class="td td--user">
-            <div class="user-avatar" :style="{ background: getAvatarColor(idx) }">
+            <div class="user-avatar" :style="{ background: getAvatarColor(user.userId) }">
               {{ getInitial(user.displayName) }}
             </div>
             <div class="user-info">
               <span class="user-name">{{ user.displayName }}</span>
               <span class="user-meta">
-                @{{ user.username }}
+                <span class="handle">@{{ user.username }}</span>
                 <span class="user-id">#{{ user.userId }}</span>
               </span>
             </div>
@@ -287,7 +289,7 @@ if (typeof window !== 'undefined') {
 
           <!-- 邮箱 -->
           <div class="td td--email">
-            <span class="email-text">{{ user.email }}</span>
+            <span class="email-text" :title="user.email">{{ user.email }}</span>
           </div>
 
           <!-- 角色 -->
@@ -317,11 +319,7 @@ if (typeof window !== 'undefined') {
               title="查看详情"
               @click="openUserDetail(user.userId)"
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="12" cy="12" r="1.5" />
-                <circle cx="12" cy="5" r="1.5" />
-                <circle cx="12" cy="19" r="1.5" />
-              </svg>
+              详情
             </button>
             <button
               class="row-btn"
@@ -368,7 +366,7 @@ if (typeof window !== 'undefined') {
             <!-- 面板头部 -->
             <div class="detail-panel__header">
               <h3 class="detail-panel__title">用户详情</h3>
-              <button class="detail-panel__close" @click="closeDetailPanel">
+              <button class="detail-panel__close" aria-label="关闭详情" @click="closeDetailPanel">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M18 6L6 18M6 6l12 12" />
                 </svg>
@@ -389,7 +387,7 @@ if (typeof window !== 'undefined') {
                 <div class="detail-profile">
                   <div
                     class="detail-avatar"
-                    :style="{ background: getAvatarColor(detailUser.userId % AVATAR_COLORS.length) }"
+                    :style="{ background: getAvatarColor(detailUser.userId) }"
                   >
                     {{ getInitial(detailUser.displayName) }}
                   </div>
@@ -466,33 +464,12 @@ if (typeof window !== 'undefined') {
   </div>
 </template>
 
+<style scoped src="./admin.css"></style>
 <style scoped>
 /* ════════════ Page Layout ════════════ */
 .user-mgmt-page {
   width: 100%;
   min-height: 100%;
-}
-
-/* ════════════ Action Buttons (Header) ════════════ */
-.action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 16px;
-  border-radius: var(--radius-sm);
-  font-size: 0.86rem;
-  font-weight: 600;
-  border: 1px solid var(--border-default);
-  background: var(--surface-white);
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.action-btn:hover {
-  color: var(--text-primary);
-  border-color: var(--text-muted);
-  background: var(--surface-subtle);
 }
 
 /* ════════════ Feedback ════════════ */
@@ -547,39 +524,28 @@ if (typeof window !== 'undefined') {
 }
 
 /* ════════════ Filter Tabs ════════════ */
-.filter-tabs {
+.toolbar {
   display: flex;
-  gap: 4px;
-  margin-bottom: 20px;
-}
-
-.filter-tab {
-  display: inline-flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: space-between;
   align-items: center;
-  gap: 7px;
-  padding: 10px 18px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: var(--surface-white);
-  color: var(--text-secondary);
-  font-size: 0.88rem;
-  font-weight: 600;
-  font-family: inherit;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  border: 1px solid var(--border-subtle);
+  margin-bottom: 18px;
 }
-
-.filter-tab:hover {
-  color: var(--text-primary);
-  border-color: var(--border-default);
+.search {
+  display: flex;
+  align-items: center;
+  color: var(--text-muted);
+  padding: 0 13px;
+  gap: 9px;
+  height: 42px;
+  width: min(100%, 290px);
+  background: white;
+  border: 1px solid var(--border-default);
+  border-radius: 11px;
 }
-
-.filter-tab.is-active {
-  background: var(--brand-primary);
-  color: #fff;
-  border-color: var(--brand-primary);
-}
+.search:focus-within { box-shadow: 0 0 0 3px var(--surface-accent); border-color: var(--brand-primary-light); }
+.search input { min-width: 0; flex: 1; border: 0; background: transparent; outline: none; font-size: 14px; }
 
 .tab-count {
   display: inline-flex;
@@ -595,7 +561,7 @@ if (typeof window !== 'undefined') {
   color: var(--text-secondary);
 }
 
-.filter-tab.is-active .tab-count {
+[aria-pressed=true] .tab-count {
   background: rgba(255, 255, 255, 0.25);
   color: #fff;
 }
@@ -637,15 +603,20 @@ if (typeof window !== 'undefined') {
 /* ════════════ User Table ════════════ */
 .user-table-wrapper {
   background: var(--surface-white);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
   overflow: hidden;
+  container-type: inline-size;
 }
+.handle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.th--actions { text-align: right; padding-right: 10px; }
+.td--email { min-width: 0; }
 
 /* 表头 */
 .user-table-header {
   display: grid;
-  grid-template-columns: minmax(180px, 2fr) minmax(140px, 1.5fr) minmax(90px, 0.8fr) minmax(80px, 0.7fr) minmax(120px, 1fr) minmax(100px, 0.8fr);
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 100px 68px 130px 164px;
   gap: 16px;
   align-items: center;
   padding: 14px 20px;
@@ -664,7 +635,7 @@ if (typeof window !== 'undefined') {
 /* 数据行 */
 .user-row {
   display: grid;
-  grid-template-columns: minmax(180px, 2fr) minmax(140px, 1.5fr) minmax(90px, 0.8fr) minmax(80px, 0.7fr) minmax(120px, 1fr) minmax(100px, 0.8fr);
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 100px 68px 130px 164px;
   gap: 16px;
   align-items: center;
   padding: 14px 20px;
@@ -677,7 +648,7 @@ if (typeof window !== 'undefined') {
 }
 
 .user-row:hover {
-  background: rgba(74, 144, 217, 0.02);
+  background: #f8faff;
 }
 
 /* 用户信息列 */
@@ -816,8 +787,9 @@ if (typeof window !== 'undefined') {
 }
 
 .row-btn--detail {
-  color: var(--text-secondary);
-  padding: 6px 8px;
+  color: var(--brand-primary-dark);
+  background: #f5f7ff;
+  border-color: #dfe5ff;
 }
 
 .row-btn--detail:hover {
@@ -870,7 +842,7 @@ if (typeof window !== 'undefined') {
 .detail-panel {
   width: 420px;
   max-width: 100vw;
-  height: 100vh;
+  height: 100dvh;
   background: var(--surface-white);
   border-left: 1px solid var(--border-default);
   box-shadow: -4px 0 24px rgba(15, 23, 42, 0.08);
@@ -1109,35 +1081,26 @@ if (typeof window !== 'undefined') {
 }
 
 /* ════════════ Responsive ════════════ */
-@media (max-width: 900px) {
-  .user-table-header,
-  .user-row {
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-  }
-
-  .th--email,
-  .td--email,
-  .th--login,
-  .td--login {
-    display: none;
-  }
-
-  .th--actions,
-  .td--actions {
-    justify-content: flex-start;
-  }
+@container (max-width: 940px) {
+  .th--email, .td--email { display: none; }
+  .user-table-header, .user-row { grid-template-columns: minmax(0, 1fr) 86px 56px 124px 160px; gap: 10px; }
 }
-
-@media (max-width: 640px) {
-  .user-table-header,
+@container (max-width: 700px) {
+  .user-table-header, .td--login { display: none; }
   .user-row {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "user user status" "role actions actions";
+    gap: 12px;
+    padding: 16px;
   }
-
-  .th--role,
-  .td--role {
-    display: none;
-  }
+  .td--user { grid-area: user; }
+  .td--status { grid-area: status; text-align: right; }
+  .td--role { grid-area: role; }
+  .td--actions { grid-area: actions; }
+  .row-btn { padding: 7px 9px; }
+}
+@media (max-width: 680px) {
+  .search { width: 100%; }
+  .toolbar { margin-bottom: 12px; }
 }
 </style>

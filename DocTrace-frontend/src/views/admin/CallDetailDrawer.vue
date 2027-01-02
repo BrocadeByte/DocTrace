@@ -52,7 +52,7 @@ onMounted(() => {
       </header>
       <p class="meta">请求 #{{ current.requestId }} · {{ current.createdAt }} · {{ current.module === 'QA' ? '知识库问答' : 'AI 助手' }}</p>
       <dl>
-        <div><dt>用户</dt><dd>{{ current.displayName || '已删除用户' }} {{ current.username }}</dd></div>
+        <div><dt>用户</dt><dd>{{ current.displayName || '已删除用户' }}<template v-if="current.username && current.username !== current.displayName"> · @{{ current.username }}</template></dd></div>
         <div><dt>用户编号</dt><dd>{{ current.userCode || '#' + current.userId }}</dd></div>
         <div><dt>知识库群组</dt><dd>{{ current.groupName || '—' }}</dd></div>
         <div><dt>会话编号</dt><dd>{{ current.sessionId || '—' }}</dd></div>
@@ -86,10 +86,10 @@ onMounted(() => {
 
 <style scoped>
 dialog { position: fixed; inset: 0 0 0 auto; border: 0; padding: 0; margin: 0; width: min(490px, 100vw); max-width: 100%; height: 100dvh; max-height: 100%; color: var(--text-primary); background: white; overflow: auto; overscroll-behavior: contain; }
-dialog::backdrop { background: rgb(15 23 42 / 30%); }
+dialog::backdrop { backdrop-filter: blur(3px); background: rgb(15 23 42 / 30%); }
 article { min-height: 100%; padding: 0 24px 24px; overflow-wrap: anywhere; }
 header, .step { display: flex; align-items: center; justify-content: space-between; }
-header { position: sticky; top: 0; padding: 18px 0; background: white; border-bottom: 1px solid var(--border-default); }
+header { position: sticky; z-index: 1; top: 0; padding: 18px 0; background: white; border-bottom: 1px solid var(--border-default); }
 h2 { margin: 0; font-size: 19px; }
 h3 { margin: 24px 0 12px; font-size: 15px; }
 button { border: none; background: var(--surface-muted); color: inherit; border-radius: 8px; cursor: pointer; font: inherit; }
@@ -104,4 +104,8 @@ dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
 .step b { background: white; padding: 3px 7px; border-radius: 5px; }
 .sum { text-align: right; }
 .usage { margin-top: 12px; padding: 16px; border-radius: 12px; background: var(--surface-subtle); }
+@media (max-width: 540px) {
+  article { padding: 0 16px 16px; }
+  .step { font-size: 13px; gap: 6px; }
+}
 </style>

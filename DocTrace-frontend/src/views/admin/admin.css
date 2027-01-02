@@ -1,0 +1,39 @@
+.admin-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  gap: 4px;
+  padding: 4px;
+  background: white;
+  border: 1px solid var(--border-default);
+  border-radius: 13px;
+  box-shadow: var(--shadow-xs);
+}
+.admin-tabs button {
+  flex: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: color .15s, background-color .15s;
+}
+.admin-tabs button:not([aria-pressed=true]):hover:enabled { background-color: var(--surface-accent); color: var(--brand-primary-dark); }
+.admin-tabs button[aria-pressed=true] {
+  color: white;
+  background: var(--brand-gradient);
+  box-shadow: 0 3px 8px #3558e72b;
+}
+@media (max-width: 640px) {
+  .admin-tabs { width: 100%; gap: 2px; }
+  .admin-tabs button { padding: 8px 5px; font-size: 13px; gap: 4px; }
+}

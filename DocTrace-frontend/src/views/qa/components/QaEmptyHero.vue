@@ -45,10 +45,7 @@ const starters = [
       <!-- Eyebrow glyph -->
       <div class="qa-hero__mark">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="10" />
-          <path d="M8 14s1.5 2 4 2 4-2 4-2" />
-          <line x1="9" y1="9" x2="9.01" y2="9" />
-          <line x1="15" y1="9" x2="15.01" y2="9" />
+          <path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2Zm0 0v15M5 9l4 1m-4 3 4 1m6-4 4-1m-4 5 4-1" />
         </svg>
       </div>
 
@@ -77,7 +74,7 @@ const starters = [
           <line x1="12" y1="8" x2="12" y2="12" />
           <line x1="12" y1="16" x2="12.01" y2="16" />
         </svg>
-        <span>请先在左侧选择一个群组作为知识库范围</span>
+        <span>请先选择一个小组作为知识库范围</span>
       </div>
 
       <!-- Starter prompts -->
@@ -212,7 +209,7 @@ const starters = [
   width: 60px;
   height: 60px;
   border-radius: 18px;
-  background: linear-gradient(135deg, var(--brand-primary), var(--brand-accent));
+  background: var(--brand-gradient);
   color: #fff;
   display: flex;
   align-items: center;
@@ -249,7 +246,7 @@ const starters = [
 }
 
 .qa-hero__title-accent {
-  background: linear-gradient(135deg, var(--brand-primary), var(--brand-accent));
+  background: var(--brand-gradient);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;

@@ -294,29 +294,17 @@ onMounted(() => {
 
     <!-- ── No groups ── -->
     <div v-else-if="appStore.visibleGroups.length === 0" class="doc-center__state doc-center__state--empty">
-      <div class="doc-center__empty-icon">
-        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="9" cy="7" r="4" />
-          <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-        </svg>
-      </div>
-      <h3>暂无可用群组</h3>
-      <p>请先创建或加入一个群组，再上传和管理文档</p>
+      <img class="doc-center__empty-icon" src="@/assets/folder.svg" width="144" alt="" />
+      <h3>暂无可用小组</h3>
+      <p>请先创建或加入一个小组，再上传和管理文档</p>
       <button class="doc-center__btn-primary" @click="router.push('/app/groups')">前往协作小组</button>
     </div>
 
     <!-- ── No group selected ── -->
     <div v-else-if="selectedGroupId === null" class="doc-center__state doc-center__state--empty">
-      <div class="doc-center__empty-icon">
-        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-          <polyline points="14 2 14 8 20 8" />
-        </svg>
-      </div>
-      <h3>请选择群组</h3>
-      <p>在上方下拉菜单中选择一个群组以查看其文档</p>
+      <img class="doc-center__empty-icon" src="@/assets/folder.svg" width="144" alt="" />
+      <h3>请选择小组</h3>
+      <p>在上方下拉菜单中选择一个小组以查看其文档</p>
     </div>
 
     <!-- ── Loading docs ── -->
@@ -342,17 +330,10 @@ onMounted(() => {
       v-else-if="documents.length === 0 && !documentsLoading"
       class="doc-center__state doc-center__state--empty"
     >
-      <div class="doc-center__empty-icon">
-        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-          <polyline points="14 2 14 8 20 8" />
-          <line x1="9" y1="13" x2="15" y2="13" />
-          <line x1="9" y1="17" x2="15" y2="17" />
-        </svg>
-      </div>
+      <img class="doc-center__empty-icon" src="@/assets/folder.svg" width="144" alt="" />
       <h3>暂无文档</h3>
       <p v-if="hasActiveFilters">没有符合条件的文档，请调整搜索或筛选条件</p>
-      <p v-else>该群组中还没有文档{{ isGroupOwner ? '，点击下方按钮上传' : '' }}</p>
+      <p v-else>{{ isGroupOwner ? '上传小组资料，处理完成后即可在知识库中提问。' : '小组管理员上传的资料会显示在这里。' }}</p>
       <button
         v-if="isGroupOwner && !hasActiveFilters"
         class="doc-center__btn-primary"
@@ -435,16 +416,15 @@ onMounted(() => {
   to { transform: rotate(360deg); }
 }
 
+.doc-center__state--empty {
+  padding-block: clamp(16px, 4vh - 12px, 32px);
+  background: radial-gradient(ellipse at 50% 0%, #f0f6ff, transparent 64%), white;
+}
+
 .doc-center__empty-icon {
-  width: 76px;
-  height: 76px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, rgba(74, 144, 217, 0.08), rgba(92, 201, 193, 0.08));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--brand-primary);
-  margin: 0 auto 18px;
+  width: clamp(100px, 15vh, 144px);
+  margin: 0 auto 8px;
+  animation: fade-in-up .35s ease-out;
 }
 
 .doc-center__state h3 {
@@ -459,13 +439,12 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-top: 8px;
   padding: 9px 22px;
   font-family: inherit;
   font-size: 0.88rem;
   font-weight: 600;
   color: #fff;
-  background: linear-gradient(135deg, var(--brand-primary), var(--brand-primary-dark));
+  background: var(--brand-gradient);
   border: none;
   border-radius: var(--radius-sm);
   box-shadow: 0 4px 14px rgba(74, 144, 217, 0.25);

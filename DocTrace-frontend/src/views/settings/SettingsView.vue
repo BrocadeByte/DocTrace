@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
+import PageHeaderHero from '@/components/layout/PageHeaderHero.vue'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiError } from '@/api/http'
 
@@ -28,8 +29,8 @@ async function handleChangePassword() {
     return
   }
 
-  if (form.newPassword.length < 6) {
-    errorMsg.value = '新密码长度至少 6 个字符'
+  if (form.newPassword.length < 8 || !/\p{L}/u.test(form.newPassword) || !/\p{Nd}/u.test(form.newPassword)) {
+    errorMsg.value = '新密码至少 8 位，且需包含字母和数字'
     return
   }
 
@@ -69,10 +70,7 @@ async function handleChangePassword() {
 
 <template>
   <div class="settings-page">
-    <div class="page-header">
-      <h1>系统设置</h1>
-      <p>账号安全与密码管理</p>
-    </div>
+    <PageHeaderHero eyebrow="账号安全" title="系统设置" description="查看当前登录账号，管理登录密码。" />
 
     <!-- 强制修改密码提示 -->
     <div v-if="mustChange" class="must-change-banner">
@@ -84,65 +82,92 @@ async function handleChangePassword() {
       <span>出于安全考虑，您需要先修改密码后才能继续使用系统</span>
     </div>
 
-    <!-- 修改密码 -->
-    <div class="settings-card">
-      <h2 class="card-title">修改密码</h2>
-      <form class="password-form" @submit.prevent="handleChangePassword">
-        <div class="input-group">
-          <label>当前密码</label>
-          <input
-            v-model="form.currentPassword"
-            type="password"
-            placeholder="输入当前密码"
-            autocomplete="current-password"
-          />
-        </div>
-        <div class="input-group">
-          <label>新密码</label>
-          <input
-            v-model="form.newPassword"
-            type="password"
-            placeholder="输入新密码（至少 6 位）"
-            autocomplete="new-password"
-          />
-        </div>
-        <div class="input-group">
-          <label>确认新密码</label>
-          <input
-            v-model="form.confirmPassword"
-            type="password"
-            placeholder="再次输入新密码"
-            autocomplete="new-password"
-          />
-        </div>
+    <div class="settings-grid">
+      <section v-if="authStore.currentUser" class="settings-card profile">
+        <div class="avatar" aria-hidden="true">{{ authStore.currentUser.userCode.slice(0, 1).toUpperCase() }}</div>
+        <h2 class="card-title">{{ authStore.currentUser.displayName }}</h2>
+        <span v-if="!authStore.isAdmin || authStore.currentUser.displayName !== '系统管理员'">{{ authStore.isAdmin ? '系统管理员' : '普通用户' }}</span>
+        <dl>
+          <div><dt>用户名</dt><dd>{{ authStore.currentUser.userCode }}</dd></div>
+          <div><dt>用户 ID</dt><dd>{{ authStore.currentUser.userId }}</dd></div>
+        </dl>
+      </section>
+      <section class="settings-card">
+        <h2 class="card-title">修改密码</h2>
+        <form class="password-form" @submit.prevent="handleChangePassword">
+          <div class="input-group">
+            <label for="currentPassword">当前密码</label>
+            <input
+              id="currentPassword"
+              v-model="form.currentPassword"
+              type="password"
+              placeholder="输入当前密码"
+              autocomplete="current-password"
+            />
+          </div>
+          <div class="input-group">
+            <label for="newPassword">新密码</label>
+            <input
+              id="newPassword"
+              v-model="form.newPassword"
+              type="password"
+              placeholder="至少 8 位，包含字母和数字"
+              autocomplete="new-password"
+            />
+          </div>
+          <div class="input-group">
+            <label for="confirmPassword">确认新密码</label>
+            <input
+              id="confirmPassword"
+              v-model="form.confirmPassword"
+              type="password"
+              placeholder="再次输入新密码"
+              autocomplete="new-password"
+            />
+          </div>
 
-        <p v-if="errorMsg" class="form-error">{{ errorMsg }}</p>
-        <p v-if="successMsg" class="form-success">{{ successMsg }}</p>
+          <p v-if="errorMsg" class="form-error">{{ errorMsg }}</p>
+          <p v-if="successMsg" class="form-success">{{ successMsg }}</p>
 
-        <button type="submit" class="btn-submit" :disabled="loading">
-          <span v-if="!loading">保存修改</span>
-          <span v-else>保存中...</span>
-        </button>
-      </form>
+          <button type="submit" class="btn-submit" :disabled="loading">
+            <span v-if="!loading">保存修改</span>
+            <span v-else>保存中...</span>
+          </button>
+        </form>
+      </section>
     </div>
   </div>
 </template>
 
 <style scoped>
-.page-header {
-  margin-bottom: 28px;
+.settings-grid {
+  display: grid;
+  grid-template-columns: minmax(250px, 1fr) minmax(320px, 1.7fr);
+  align-items: start;
+  gap: 22px;
+
 }
-.page-header h1 {
-  font-size: 24px;
-  font-weight: 800;
-  color: var(--text-primary);
-  margin-bottom: 4px;
+.settings-card.profile { background: linear-gradient(180deg, #f0f4ff, white 140px); }
+.profile { text-align: center; overflow-wrap: anywhere; }
+.avatar {
+  display: grid;
+  place-items: center;
+  margin: 0 auto 14px;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  background: var(--brand-gradient);
+  box-shadow: 0 4px 14px #2963f226;
+  color: white;
+  font-size: 26px;
+  font-weight: 700;
 }
-.page-header p {
-  font-size: 14px;
-  color: var(--text-secondary);
-  margin: 0;
-}
+.profile .card-title { margin-bottom: 6px; }
+.profile span { font-size: 13px; color: var(--brand-primary-dark); }
+.profile dl { border-top: 1px solid var(--border-default); padding-top: 12px; margin-top: 22px; }
+.profile dl div { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; font-size: 14px; }
+.profile dt { flex: none; color: var(--text-muted); }
+.profile dd { text-align: right; }
 
 /* ── 强制修改密码横幅 ── */
 .must-change-banner {
@@ -165,11 +190,11 @@ async function handleChangePassword() {
 
 /* ── 设置卡片 ── */
 .settings-card {
-  max-width: 480px;
+  min-width: 0;
   background: var(--surface-white);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  padding: 28px 32px;
+  border-radius: var(--radius-lg);
+  padding: clamp(20px, 2vw, 32px);
 }
 
 .card-title {
@@ -234,7 +259,7 @@ async function handleChangePassword() {
 .btn-submit {
   padding: 11px 24px;
   border-radius: var(--radius-sm);
-  background: linear-gradient(135deg, var(--brand-primary), var(--brand-primary-dark));
+  background: var(--brand-gradient);
   color: #fff;
   font-size: 14px;
   font-weight: 600;
@@ -251,5 +276,14 @@ async function handleChangePassword() {
 .btn-submit:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+@media (max-width: 920px) {
+  .settings-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .profile { display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: center; column-gap: 14px; text-align: left; }
+  .profile .card-title { margin: 0; }
+  .profile .card-title:has(+ dl) { grid-row: span 2; }
+  .avatar { grid-row: span 2; margin: 0; width: 48px; height: 48px; font-size: 20px; }
+  .profile dl { grid-column: 1 / -1; margin-top: 14px; padding-top: 8px; }
+  .profile dl div { padding-block: 3px; }
 }
 </style>

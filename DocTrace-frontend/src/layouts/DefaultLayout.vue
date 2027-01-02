@@ -8,7 +8,9 @@ const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
 
-const userName = computed(() => authStore.currentUser?.displayName ?? '用户')
+const userName = computed(() => authStore.isAdmin && authStore.currentUser?.displayName === '系统管理员'
+  ? authStore.currentUser.userCode
+  : authStore.currentUser?.displayName ?? '用户')
 
 // ── 侧边栏折叠 ──
 // 窄屏将导航收进抽屉，切换页面后自动收起。
@@ -131,28 +133,17 @@ const allMenuItems = [
     path: '/app/groups',
     roles: ['USER'] as const,
   },
-]
-
-// ── 按角色过滤后的菜单项 ──
-const menuItems = computed(() =>
-  allMenuItems.filter((item) => {
-    const role = authStore.currentUser?.systemRole
-    return role && (item.roles as readonly string[]).includes(role)
-  }),
-)
-
-const allBottomItems = [
   {
     key: 'admin',
     label: '用户管理',
-    icon: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="1.5"/><path d="M12 8V12L15 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+    icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m0-17a4 4 0 0 1 0 8m2 2a5 5 0 0 1 4 5v2"/></svg>',
     path: '/app/admin/users',
     roles: ['ADMIN'] as const,
   },
   {
     key: 'metrics',
     label: '使用统计',
-    icon: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M3 3V16C3 17.1046 3.89543 18 5 18H19C20.1046 18 21 17.1046 21 16V8C21 6.89543 20.1046 6 19 6H12L10 3H5C3.89543 3 3 3.89543 3 5V3Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M7 14L10 10L13 12L17 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v17h18M8 15v-5m5 5V4m5 11V8"/></svg>',
     path: '/app/admin/metrics',
     roles: ['ADMIN'] as const,
   },
@@ -170,6 +161,17 @@ const allBottomItems = [
     path: '/app/admin/homepage',
     roles: ['ADMIN'] as const,
   },
+]
+
+// ── 按角色过滤后的菜单项 ──
+const menuItems = computed(() =>
+  allMenuItems.filter((item) => {
+    const role = authStore.currentUser?.systemRole
+    return role && (item.roles as readonly string[]).includes(role)
+  }),
+)
+
+const allBottomItems = [
   {
     key: 'settings',
     label: '系统设置',
@@ -201,27 +203,17 @@ function navigateTo(path: string | null) {
       <!-- Logo -->
       <div class="sidebar-brand" @click="router.push('/')">
         <div class="sidebar-brand__mark">
-          <svg width="22" height="22" viewBox="0 0 32 32" fill="none">
-            <defs>
-              <linearGradient id="sidebarLogoGrad" x1="2" y1="2" x2="30" y2="30"><stop stop-color="white"/><stop offset="1" stop-color="#eceaff"/></linearGradient>
-              <path id="sPetal" d="M16 3C17.5 6 20 9 22.5 10C20 11 17.5 11.5 16 13C14.5 11.5 12 11 9.5 10C12 9 14.5 6 16 3Z" fill="url(#sidebarLogoGrad)" opacity="0.7"/>
-            </defs>
-            <use href="#sPetal"/>
-            <use href="#sPetal" transform="rotate(90 16 16)"/>
-            <use href="#sPetal" transform="rotate(180 16 16)"/>
-            <use href="#sPetal" transform="rotate(270 16 16)"/>
-            <circle cx="16" cy="16" r="5.5" fill="url(#sidebarLogoGrad)"/>
-          </svg>
+          <img src="/doctrace.svg" alt="" width="34" height="34" />
         </div>
         <div v-show="!sidebarCollapsed" class="sidebar-brand__text">
           <span class="sidebar-brand__eyebrow">DocTrace</span>
-          <span class="sidebar-brand__title">知识工作台</span>
+          <span class="sidebar-brand__title">{{ authStore.isAdmin ? '管理后台' : '知识工作台' }}</span>
         </div>
       </div>
 
       <!-- 主导航 -->
       <nav class="sidebar-nav">
-        <span v-show="!sidebarCollapsed" class="sidebar-nav__label">工作空间</span>
+        <span v-show="!sidebarCollapsed" class="sidebar-nav__label">{{ authStore.isAdmin ? '系统管理' : '工作空间' }}</span>
         <button type="button"
           v-for="item in menuItems"
           :key="item.key"
@@ -494,26 +486,25 @@ function navigateTo(path: string | null) {
 }
 
 .nav-item.active {
-  background: #fff;
-  color: var(--brand-primary);
+  background: linear-gradient(110deg, #e4edff, #f0efff);
+  color: #354ad5;
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 
 .nav-item__bar {
   position: absolute;
   left: 4px;
   top: 50%;
-  transform: translateY(-50%);
   width: 3px;
   height: 20px;
   border-radius: 2px;
-  background: transparent;
-  transition: background 0.2s ease;
+  background: var(--brand-gradient);
+  transform: translateY(-50%) scaleY(0);
+  transition: transform .24s ease;
 }
 
 .nav-item.active .nav-item__bar {
-  background: linear-gradient(to bottom, var(--brand-primary), var(--brand-accent));
+  transform: translateY(-50%) scaleY(1);
 }
 
 .nav-icon {
@@ -863,16 +854,15 @@ function navigateTo(path: string | null) {
 
 
 .sidebar-brand { height:64px; padding:0 18px; border-bottom:1px solid var(--border-default); }
-.sidebar-brand__mark { background:var(--brand-primary); box-shadow:none; border-radius:11px; width:34px; height:34px; }
+.sidebar-brand__mark { background:transparent; box-shadow:none; border-radius:11px; width:34px; height:34px; }
 .sidebar-brand__text { line-height:1.2; gap:2px; }
 .sidebar-brand__eyebrow { text-transform:none; letter-spacing:-.5px; font-size:20px; font-weight:700; color:var(--text-primary); }
 .sidebar-brand__title { font-size:11px; letter-spacing:.1em; color:var(--text-muted); font-weight:500; }
 .sidebar-nav__label { font-size:12px; letter-spacing:.04em; color:var(--text-muted); }
 .nav-item { background:transparent; width:100%; text-align:left; height:43px; border-radius:10px; }
-.nav-item.active { color:var(--brand-primary-dark); background:var(--surface-accent); box-shadow:none; }
-.nav-item__bar, .nav-item__dot, .sidebar::before, .nav-shade { display:none; }
+.nav-item__dot, .sidebar::before, .nav-shade { display:none; }
 .user-chip { border-radius:12px; background:transparent; border-color:transparent; }
-.user-chip__avatar { background:var(--surface-accent); color:var(--brand-primary-dark); box-shadow:none; border-radius:50%; }
+.user-chip__avatar { background:var(--brand-gradient); color:white; box-shadow:0 3px 8px #2457f022; border-radius:50%; }
 .main-content:has(.qa-page, .asst-page) { padding:16px 20px; height:calc(100dvh - 64px); flex:none; }
 @media (max-width: 768px) {
   .collapsed .sidebar { display:none; }

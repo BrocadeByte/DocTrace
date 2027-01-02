@@ -68,7 +68,7 @@ defineProps<{
     <!-- Total Size -->
     <div class="doc-stats__card">
       <div class="doc-stats__top">
-        <span class="doc-stats__label">当前体积</span>
+        <span class="doc-stats__label">文件总大小</span>
         <div class="doc-stats__icon doc-stats__icon--blue">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>
@@ -78,7 +78,7 @@ defineProps<{
       <div class="doc-stats__num-row">
         <span class="doc-stats__num doc-stats__num--text">{{ totalSize }}</span>
       </div>
-      <p class="doc-stats__hint">按当前筛选结果累计大小</p>
+      <p class="doc-stats__hint">统计筛选结果中的文件</p>
     </div>
   </div>
 </template>
@@ -87,15 +87,15 @@ defineProps<{
 .doc-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-  margin-bottom: 22px;
+  gap: 14px;
+  margin-bottom: 16px;
 }
 
 .doc-stats__card {
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 20px 22px 18px;
+  padding: 14px 18px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
   background: var(--surface-white);
@@ -108,7 +108,7 @@ defineProps<{
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .doc-stats__label {
@@ -125,8 +125,11 @@ defineProps<{
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  position: absolute;
+  right: 16px;
+  top: 14px;
+  width: 32px;
+  height: 32px;
   border-radius: 10px;
 }
 
@@ -159,12 +162,12 @@ defineProps<{
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .doc-stats__num {
   font-family: 'Poppins', 'JetBrains Mono', sans-serif;
-  font-size: 1.7rem;
+  font-size: 1.55rem;
   font-weight: 700;
   color: var(--text-primary);
   line-height: 1;
@@ -206,7 +209,7 @@ defineProps<{
 @media (max-width: 600px) {
   .doc-stats { gap:10px; margin-bottom:14px; grid-template-columns:repeat(2,minmax(0,1fr)); }
   .doc-stats__card { padding:12px 14px; border-radius:12px; }
-  .doc-stats__icon { width:25px; height:25px; }
+  .doc-stats__icon { position:static; width:25px; height:25px; }
   .doc-stats__num { font-size:22px; }
   .doc-stats__num-row { margin-bottom:0; }
   .doc-stats__hint { display:none; }

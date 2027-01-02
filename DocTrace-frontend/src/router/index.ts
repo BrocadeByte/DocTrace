@@ -95,43 +95,47 @@ const router = createRouter({
       meta: { title: '页面未找到' },
     },
   ],
-  scrollBehavior() {
+  scrollBehavior(to) {
+    if (to.name === 'home' && to.hash) return false
     return { top: 0 }
   },
 })
 
 // 全局标题守卫
-router.afterEach((to) => {
+router.afterEach((to, from) => {
+  if (from.name === 'home' && to.name === 'home') return
   document.title = to.meta.title ? `DocTrace · ${to.meta.title}` : 'DocTrace'
 })
 
 // 全局认证守卫
-router.beforeEach(async (to, from, next) => {
+router.beforeEach(async (to, from) => {
+  // 首页内的锚点由浏览器滚动，重新初始化会话会卸载当前页面。
+  if (from.name === 'home' && to.name === 'home' && from.hash !== to.hash) return
+
   const authStore = useAuthStore()
   const isPublic = to.path === '/' || to.path === '/login' || to.name === 'not-found'
 
-  // 续期失败主动返回登录页时，不再用同一份 Cookie 触发第二次续期。
-  if (!(to.path === '/login' && from.path.startsWith('/app/'))) await authStore.bootstrap()
+  // 退出或续期失败时会话已清空，避免再次续期并重新挂载刚离开的管理页面。
+  const leavingSession = from.path.startsWith('/app/') && !authStore.isAuthenticated && isPublic
+  if (!leavingSession) await authStore.bootstrap()
 
   // 已登录用户访问公开页面 → 跳转到工作区首页
   if (authStore.isAuthenticated && isPublic) {
-    return next(authStore.homePath)
+    return authStore.homePath
   }
 
   // 未登录用户访问受保护页面 → 跳转到登录页
   if (!authStore.isAuthenticated && !isPublic) {
-    return next('/login')
+    return '/login'
   }
 
   // 角色/权限检查
   if (authStore.isAuthenticated && !isPublic) {
     const redirect = authStore.resolveRedirectForPath(to.path)
     if (redirect) {
-      return next(redirect)
+      return redirect
     }
   }
-
-  next()
 })
 
 export default router

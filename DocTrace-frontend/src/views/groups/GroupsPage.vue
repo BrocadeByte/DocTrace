@@ -512,8 +512,9 @@ async function handleLeaveGroup(groupId: number) {
 }
 
 .modern-action-btn--primary {
-  background: var(--brand-primary);
-  border-color: var(--brand-primary);
+  background: var(--brand-gradient);
+  box-shadow: 0 4px 10px #3e5bfd24;
+  border-color: transparent;
   color: #fff;
 }
 
@@ -527,4 +528,9 @@ async function handleLeaveGroup(groupId: number) {
   min-height: 200px;
 }
 .tab-title { font-size: 17px; margin-bottom: 16px; }
+@media (max-width: 480px) {
+  .groups-toolbar { gap: 8px; }
+  .modern-action-btn { font-size: 13px; padding: 8px; gap: 4px; }
+  .my-id { width: 100%; }
+}
 </style>

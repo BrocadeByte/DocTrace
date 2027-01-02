@@ -18,6 +18,8 @@
   --el-border-radius-base: 8px;
 
   /* Brand */
+  --brand-gradient: linear-gradient(115deg, #2769f6, #5048ee);
+  --brand-halo: radial-gradient(ellipse at 52% 18%, #e2eaff, transparent 65%);
   --brand-primary: #5258d9;
   --brand-primary-light: #7379ec;
   --brand-primary-dark: #4147bc;

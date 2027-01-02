@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 660 530" fill="none">
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .float { animation: hover 6s ease-in-out infinite }
+      .pdf { animation-delay: -2s }
+      .word { animation-delay: -4s }
+      .note { animation-delay: -1s }
+      .pulse { animation: flow 4.5s linear infinite }
+      @keyframes hover { 50% { transform: translateY(-9px) } }
+      @keyframes flow { to { stroke-dashoffset: -360 } }
+    }
+  </style>
+  <defs>
+    <linearGradient id="edge">
+      <stop stop-color="#83baff"/><stop offset=".03" stop-color="#c8eaff"/>
+      <stop offset=".3" stop-color="#91bcff"/><stop offset=".47" stop-color="#7d9dfa"/>
+      <stop offset=".5" stop-color="#d0eaff"/><stop offset=".54" stop-color="#8897fa"/>
+      <stop offset=".88" stop-color="#afcaff"/><stop offset=".98" stop-color="#e2edff"/><stop offset="1" stop-color="#939bfa"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".7" y2="1">
+      <stop stop-color="white"/><stop offset=".44" stop-color="#e9f6ff" stop-opacity=".96"/>
+      <stop offset=".78" stop-color="#bfd6ff"/><stop offset="1" stop-color="#f5f5ff"/>
+    </linearGradient>
+    <linearGradient id="blue" x1=".06" y1=".2" x2=".97" y2=".65">
+      <stop stop-color="#56e4ff"/><stop offset=".34" stop-color="#248cff"/>
+      <stop offset=".67" stop-color="#3856ff"/><stop offset="1" stop-color="#9468ff"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="#087aff"/><stop offset=".04" stop-color="#54d9ff"/>
+      <stop offset=".24" stop-color="#1181ff"/><stop offset=".47" stop-color="#1938ff"/>
+      <stop offset=".5" stop-color="#5d91ff"/><stop offset=".54" stop-color="#3034fa"/>
+      <stop offset=".74" stop-color="#3a21ef"/><stop offset=".96" stop-color="#9073ff"/><stop offset="1" stop-color="#5127f0"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2=".65" y2="1">
+      <stop stop-color="white"/><stop offset=".65" stop-color="#f8fcff"/><stop offset="1" stop-color="#dce8ff"/>
+    </linearGradient>
+    <linearGradient id="shine" x1=".25" y1="0" x2=".65" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#fff" stop-opacity=".05"/>
+    </linearGradient>
+    <filter id="blur" x="-60%" y="-100%" width="220%" height="300%"><feGaussianBlur stdDeviation="19"/></filter>
+    <filter id="shadow" x="-70%" y="-60%" width="240%" height="250%">
+      <feDropShadow dx="0" dy="12" stdDeviation="11" flood-color="#3463d6" flood-opacity=".21"/>
+      <feDropShadow dx="0" dy="3" stdDeviation="2" flood-color="#5774d7" flood-opacity=".16"/>
+    </filter>
+    <path id="surface" d="M-164-16-28-91Q0-106 28-91L164-16Q193 0 164 16L28 91Q0 106-28 91L-164 16Q-193 0-164-16Z"/>
+    <path id="side" d="M-178.5 0H178.5V19Q178.5 27 164 35L28 110Q0 125-28 110L-164 35Q-178.5 27-178.5 19Z"/>
+    <g id="sheet" stroke="white" stroke-width="1.5">
+      <use xlink:href="#side" fill="url(#edge)"/>
+      <use xlink:href="#surface" fill="url(#glass)" stroke-width="3"/>
+      <use xlink:href="#surface" transform="scale(.95 .93)" stroke="url(#shine)"/>
+      <path d="M-166 23-28 99Q0 114 28 99L166 23" stroke-opacity=".45"/>
+    </g>
+    <path id="star" d="M0-77C12-30 37-14 111 0 37 12 14 33 0 77-15 33-39 14-111 0-39-14-13-30 0-77Z"/>
+    <g id="file">
+      <path d="M-39-38Q-39-50-27-50H10L39-21V38Q39 50 27 50H-27Q-39 50-39 38Z" fill="url(#paper)" stroke="white" stroke-width="2"/>
+      <path d="M10-50V-31Q10-21 20-21H39" fill="currentColor" opacity=".35"/>
+      <path d="M-24-30H-6M-24-15H-1M-24-4H21M-24 7H10" stroke="#c0cff0" stroke-width="4" stroke-linecap="round"/>
+      <rect x="-46" y="16" width="64" height="27" rx="6" fill="currentColor"/>
+      <rect x="-45" y="17" width="62" height="24" rx="5" fill="url(#shine)" opacity=".22"/>
+    </g>
+    <g id="point"><circle r="9" fill="#547aff" opacity=".14"/><circle r="4.8" fill="#5386ff" stroke="white" stroke-width="2"/></g>
+    <g id="wires">
+      <path d="M115 123V205Q115 217 125 223L247 289"/>
+      <path d="M536 127V211Q536 223 526 229L400 298"/>
+      <path d="M557 393 489 432Q479 437 467 430L364 371"/>
+      <path d="M94 360 159 396Q170 402 181 396L291 335"/>
+    </g>
+  </defs>
+
+  <!-- Document paths -->
+  <g stroke="#739cff" stroke-width="1.6" stroke-linecap="round">
+    <use xlink:href="#wires" stroke-dasharray="4 6"/>
+    <use xlink:href="#wires" class="pulse" stroke-width="3" stroke-dasharray="14 346" stroke="#4b6eff"/>
+    <path opacity=".36" d="m21 277 200-110m215 5 200 110M280 466 19 322m366 143 249-138M178 137l117-65q33-18 66 0l101 56"/>
+    <path opacity=".38" d="m43 239 209 115m145 15 225-124M215 122l-33-18m263 22 44-25" stroke-dasharray="2 6"/>
+  </g>
+  <use xlink:href="#point" x="115" y="198"/>
+  <use xlink:href="#point" x="536" y="205"/>
+  <use xlink:href="#point" x="194" y="389"/>
+  <use xlink:href="#point" x="478" y="434"/>
+  <g fill="#85acff">
+    <circle cx="63" cy="254" r="3"/><circle cx="597" cy="260" r="4"/>
+    <circle cx="262" cy="90" r="3"/><circle cx="226" cy="436" r="3"/>
+    <path d="M195 65h12m-6-6v12M589 185h12m-6-6v12M50 323h12m-6-6v12M390 458h12m-6-6v12" stroke="#8baaff" stroke-width="2" stroke-linecap="round"/>
+  </g>
+
+  <!-- Suspended glass layers -->
+  <g transform="translate(330 340)">
+    <use xlink:href="#surface" y="41" fill="#677bfa" opacity=".36" filter="url(#blur)"/>
+    <use xlink:href="#sheet"/>
+    <use xlink:href="#surface" y="-17" fill="url(#blue)" filter="url(#blur)" opacity=".8"/>
+    <use xlink:href="#surface" transform="translate(0 -18) scale(.91)" stroke="white" stroke-dasharray="4 6" opacity=".85"/>
+  </g>
+  <g transform="translate(330 277)">
+    <use xlink:href="#side" fill="url(#rim)" stroke="#afdeff" stroke-width="2"/>
+    <use xlink:href="#surface" fill="url(#blue)" stroke="#ddffff" stroke-width="3"/>
+    <use xlink:href="#surface" transform="scale(.95 .92)" stroke="#adffff" stroke-width="1.5"/>
+    <use xlink:href="#surface" transform="scale(.8)" fill="#2341ff" filter="url(#blur)"/>
+    <path d="M-175 17-28 99Q0 114 28 99L175 17" stroke="#85eeff" stroke-width="2" opacity=".5"/>
+    <path d="m-140 41 19 11m6 3 4 2" stroke="white" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <g class="float">
+    <g transform="translate(330 205)">
+      <use xlink:href="#sheet"/>
+      <use xlink:href="#surface" transform="scale(.88)" stroke="#93bbff" stroke-opacity=".6"/>
+      <use xlink:href="#star" transform="translate(0 7) scale(.88 .9)" fill="#4e7cff" filter="url(#blur)" opacity=".75"/>
+      <g transform="translate(-5 0) scale(.88 .89)">
+        <use xlink:href="#star" y="3" fill="url(#rim)" stroke="url(#rim)" stroke-width="6" stroke-linejoin="round"/>
+        <use xlink:href="#star" y="-6" fill="url(#blue)" stroke="url(#blue)" stroke-width="6" stroke-linejoin="round"/>
+        <use xlink:href="#star" y="-6" stroke="url(#shine)" stroke-width="2"/>
+        <use xlink:href="#star" transform="translate(69 -46) scale(.26 .3)" fill="url(#blue)"/>
+        <use xlink:href="#star" transform="translate(-70 34) scale(.17 .2)" fill="url(#blue)"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- File formats supported by DocTrace -->
+  <g filter="url(#shadow)" font-family="Arial,sans-serif" font-weight="bold" font-size="16" text-anchor="middle" fill="white">
+    <g transform="translate(115 119) rotate(-12)" color="#ff525f">
+      <g class="float pdf"><use xlink:href="#file"/><text x="-14" y="35">PDF</text></g>
+    </g>
+    <g transform="translate(536 106) rotate(12)" color="#2876ff">
+      <g class="float word"><use xlink:href="#file"/><text x="-14" y="35" font-size="15">DOCX</text></g>
+    </g>
+    <g transform="translate(561 382) rotate(10) scale(.85)" color="#16b49e">
+      <g class="float note"><use xlink:href="#file"/><text x="-14" y="35">MD</text></g>
+    </g>
+    <g transform="translate(95 362) rotate(-10)">
+      <g class="float">
+        <rect x="-34" y="-34" width="68" height="68" rx="18" fill="url(#paper)" stroke="white" stroke-width="2"/>
+        <circle cx="-4" cy="-4" r="15" stroke="url(#blue)" stroke-width="6" fill="#dae8ff"/>
+        <path d="m7 7 12 12" stroke="#5059ff" stroke-width="7" stroke-linecap="round"/>
+      </g>
+    </g>
+  </g>
+</svg>

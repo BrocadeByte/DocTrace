@@ -9,11 +9,7 @@ defineProps<{
   <div class="empty-state">
     <div class="empty-state__icon">
       <slot name="icon">
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="none">
-          <circle cx="8" cy="7" r="3" stroke="currentColor" stroke-width="1.2" opacity="0.3"/>
-          <circle cx="16" cy="7" r="3" stroke="currentColor" stroke-width="1.2" opacity="0.3"/>
-          <path d="M2 20V19C2 16.7909 3.79086 15 6 15H10C12.2091 15 14 16.7909 14 19V20" stroke="currentColor" stroke-width="1.2" opacity="0.3"/>
-        </svg>
+        <img src="@/assets/folder.svg" width="164" alt="" />
       </slot>
     </div>
     <h3>{{ title }}</h3>
@@ -25,14 +21,17 @@ defineProps<{
 <style scoped>
 .empty-state {
   text-align: center;
-  padding: 64px 24px;
+  padding: 40px 20px 52px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: radial-gradient(ellipse at 50% 0%, #f0f6ff, transparent 64%), white;
+  animation: fade-in-up .35s ease-out;
 }
 
 .empty-state__icon {
   display: flex;
   justify-content: center;
-  margin-bottom: 16px;
-  color: var(--text-muted);
+  margin-bottom: 12px;
 }
 
 .empty-state h3 {
@@ -43,7 +42,8 @@ defineProps<{
 
 .empty-state p {
   margin: 0 auto;
-  max-width: 360px;
+  max-width: 460px;
+  text-wrap: balance;
   font-size: 0.88rem;
   color: var(--text-secondary);
   line-height: 1.6;

@@ -5,7 +5,7 @@ import LandingPage from './LandingPage.vue'
 import { htmlDocument } from './html'
 
 const props = defineProps<{ config: Homepage | null; version: number; preview?: boolean }>()
-const emit = defineEmits<{ login: [] }>()
+const emit = defineEmits<{ login: [mode?: 'login' | 'register'] }>()
 const original = defaults()
 const page = computed(() => props.config?.mode && props.config.mode !== 'DEFAULT' ? props.config : original)
 const source = computed(() => page.value.mode === 'HTML' ? htmlDocument(page.value, props.version, !!props.preview) : '')
@@ -36,7 +36,7 @@ onUnmounted(loaded)
     </div>
   </div>
   <p v-else-if="preview && page.mode === 'EXTERNAL' && !url" class="hint">请输入与本站不同源的完整外部网址</p>
-  <LandingPage v-else :page="page.mode === 'EXTERNAL' ? original : page" :preview="!!preview" @login="emit('login')" />
+  <LandingPage v-else :page="page.mode === 'EXTERNAL' ? original : page" :preview="!!preview" @login="emit('login', $event)" />
 </template>
 
 <style scoped>

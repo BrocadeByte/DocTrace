@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminHeader from './AdminHeader.vue'
 import { ref, computed, onMounted, watch } from 'vue'
 import {
   fetchMetricsOverview,
@@ -118,65 +119,46 @@ function getRankBadgeClass(idx: number): string {
 // ── SVG 趋势图数据 ──
 const CHART_WIDTH = 900
 const CHART_HEIGHT = 220
-const CHART_PAD_LEFT = 8
-const CHART_PAD_RIGHT = 8
+const trendMetric = ref<'requests' | 'tokens'>('requests')
 
 const trendChart = computed(() => {
   const trend = overview.value?.dailyTrend ?? []
-  if (trend.length === 0) return null
+  if (!trend.length) return null
 
-  const innerW = CHART_WIDTH - CHART_PAD_LEFT - CHART_PAD_RIGHT
-  const maxVal = Math.max(
-    ...trend.map((t) => t.requests),
-    ...trend.map((t) => t.tokens),
-    1,
-  )
-
-  // 生成折线点
-  const toX = (i: number) => CHART_PAD_LEFT + (i / Math.max(trend.length - 1, 1)) * innerW
-  const toY = (v: number) => CHART_HEIGHT - (v / maxVal) * CHART_HEIGHT
-
-  const requestPoints = trend.map((t, i) => `${toX(i)},${toY(t.requests)}`).join(' ')
-  const tokenPoints = trend.map((t, i) => `${toX(i)},${toY(t.tokens)}`).join(' ')
-
-  const lastItem = trend[trend.length - 1]
-  if (!lastItem) return null
+  const values = trend.map(day => day[trendMetric.value])
+  const rawStep = Math.max(1, Math.max(...values) / 4)
+  const unit = 10 ** Math.floor(Math.log10(rawStep))
+  const step = Math.ceil(rawStep / unit) * unit
+  const yTicks = [0, 1, 2, 3, 4].map(i => i * step)
+  const toX = (i: number) => trend.length === 1 ? CHART_WIDTH / 2 : i * CHART_WIDTH / (trend.length - 1)
+  const toY = (value: number) => CHART_HEIGHT * (1 - value / (step * 4))
+  const points = values.map((value, i) => `${toX(i)},${toY(value)}`).join(' ')
   const lastX = toX(trend.length - 1)
-
-  // 面积填充路径
-  const requestArea = `M${toX(0)},${CHART_HEIGHT} L${requestPoints} L${lastX},${CHART_HEIGHT} Z`
-  const tokenArea = `M${toX(0)},${CHART_HEIGHT} L${tokenPoints} L${lastX},${CHART_HEIGHT} Z`
-
-  // Y 轴刻度
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(maxVal * f))
-
-  // X 轴标签（稀疏采样）
-  const xLabels: { x: number; label: string }[] = []
-  const maxLabels = 8
-  const step = Math.max(1, Math.floor(trend.length / maxLabels))
-  for (let i = 0; i < trend.length; i += step) {
-    xLabels.push({ x: toX(i), label: formatDate(trend[i]!.date) })
-  }
-  // 确保最后一个日期在
-  if (xLabels.length > 0 && xLabels[xLabels.length - 1]!.x < lastX - 20) {
-    xLabels.push({ x: lastX, label: formatDate(lastItem!.date) })
-  }
+  const labels = Math.min(7, trend.length)
+  const xLabels = Array.from({ length: labels }, (_, i) => {
+    const index = Math.round(i * (trend.length - 1) / Math.max(1, labels - 1))
+    return { x: toX(index), label: formatDate(trend[index]!.date) }
+  })
 
   return {
-    requestPoints,
-    tokenPoints,
-    requestArea,
-    tokenArea,
-    yTicks,
-    xLabels,
-    lastX,
-    lastYRequest: toY(lastItem.requests),
-    lastYToken: toY(lastItem.tokens),
-    gridYs: [0, 0.25, 0.5, 0.75, 1].map((f) => CHART_HEIGHT - f * CHART_HEIGHT),
+    points, yTicks, xLabels,
+    area: `M${toX(0)},${CHART_HEIGHT} L${points} L${lastX},${CHART_HEIGHT} Z`,
+    samples: trend.map((day, i) => ({
+      date: day.date,
+      value: day[trendMetric.value].toLocaleString(),
+      x: toX(i) / CHART_WIDTH * 100,
+      y: toY(day[trendMetric.value]) / CHART_HEIGHT * 100,
+    })),
+    gridYs: yTicks.map(toY),
+    color: trendMetric.value === 'requests' ? '#4363f5' : '#099b91',
   }
 })
 
-// ── 数据加载 ──
+function refreshOverview() {
+  void loadModels()
+  void loadOverview()
+}
+
 async function loadOverview() {
   loadingOverview.value = true
   errorMsg.value = ''
@@ -215,20 +197,21 @@ watch([selectedPeriod, tab], () => {
 })
 
 onMounted(() => {
-  loadModels()
-  loadOverview()
+  refreshOverview()
 })
 </script>
 
 <template>
   <div class="metrics-page">
     <!-- 页头 -->
-    <div class="page-header">
-      <h1>使用统计</h1>
-      <p>每轮提问计一次请求，可能触发多次模型调用。概览和排行包含历史估算，费用按请求时的模型费率计算。</p>
-    </div>
+    <AdminHeader
+      title="使用统计"
+      description="每轮提问计一次请求，可能触发多次模型调用。概览和排行含历史估算，费用按请求时的费率计算。"
+      :busy="tab === '统计概览' ? loadingOverview : loadingRank"
+      :on-refresh="tab === '统计概览' ? refreshOverview : tab === '用户排行' ? loadRanks : undefined"
+    />
 
-    <nav class="metrics-tabs" aria-label="使用统计视图">
+    <nav class="metrics-tabs admin-tabs" aria-label="使用统计视图">
       <button v-for="name in tabs" :key="name" :aria-pressed="tab === name" @click="switchTab(name)">{{ name }}</button>
     </nav>
     <CallLogPanel v-if="tab === '调用日志'" :user="logUser" :period="logPeriod" />
@@ -298,7 +281,6 @@ onMounted(() => {
           <button v-for="opt in periodOptions" :key="opt.value" class="period-tab"
             :class="{ active: modelPeriod === opt.value }" :aria-pressed="modelPeriod === opt.value"
             @click="modelPeriod = opt.value">{{ opt.label }}</button>
-          <button class="period-tab" @click="loadModels(); loadOverview()">刷新</button>
         </div>
       </div>
       <p v-if="modelError" class="error-banner">{{ modelError }}</p>
@@ -340,27 +322,22 @@ onMounted(() => {
     <div class="section-card">
       <div class="section-card__header">
         <h2 class="section-card__title">请求与用量趋势</h2>
-        <span class="section-card__hint">近30天概览数据</span>
+        <span class="section-card__hint">近 30 天 · 仅显示有请求的日期</span>
       </div>
 
       <div v-if="trendChart" class="trend-chart-area">
-        <!-- 图例 -->
-        <div class="trend-legend">
-          <span class="trend-legend__item">
-            <span class="trend-legend__dot trend-legend__dot--blue" />
-            请求量
-          </span>
-          <span class="trend-legend__item">
-            <span class="trend-legend__dot trend-legend__dot--teal" />
-            Token 消耗
-          </span>
+        <div class="period-tabs" role="group" aria-label="趋势指标">
+          <button class="period-tab" :class="{ active: trendMetric === 'requests' }"
+            :aria-pressed="trendMetric === 'requests'" @click="trendMetric = 'requests'">请求量</button>
+          <button class="period-tab" :class="{ active: trendMetric === 'tokens' }"
+            :aria-pressed="trendMetric === 'tokens'" @click="trendMetric = 'tokens'">Token 消耗</button>
         </div>
 
         <div class="trend-chart-body">
           <!-- Y 轴 -->
           <div class="trend-y-axis">
             <span v-for="tick in trendChart.yTicks.slice().reverse()" :key="tick">
-              {{ tick >= 10000 ? (tick / 1000).toFixed(0) + 'k' : tick.toLocaleString() }}
+              {{ tick.toLocaleString() }}
             </span>
           </div>
 
@@ -368,46 +345,26 @@ onMounted(() => {
           <div class="trend-svg-wrap">
             <svg viewBox="0 0 900 220" preserveAspectRatio="none" class="trend-svg">
               <defs>
-                <linearGradient id="trendGradBlue" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.25" />
-                  <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.02" />
-                </linearGradient>
-                <linearGradient id="trendGradTeal" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.25" />
-                  <stop offset="100%" stop-color="#14b8a6" stop-opacity="0.02" />
+                <linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" :stop-color="trendChart.color" stop-opacity="0.25" />
+                  <stop offset="100%" :stop-color="trendChart.color" stop-opacity="0.02" />
                 </linearGradient>
               </defs>
-              <!-- 网格线 -->
-              <line
-                v-for="(gy, gi) in trendChart.gridYs"
-                :key="'g' + gi"
-                :x1="0" :y1="gy" :x2="900" :y2="gy"
-                stroke="#f1f5f9" stroke-width="1"
-              />
-              <!-- 面积 -->
-              <path :d="trendChart.requestArea" fill="url(#trendGradBlue)" />
-              <path :d="trendChart.tokenArea" fill="url(#trendGradTeal)" />
-              <!-- 折线 -->
-              <polyline
-                :points="trendChart.requestPoints"
-                fill="none" stroke="#3b82f6" stroke-width="2"
-                stroke-linecap="round" stroke-linejoin="round"
-              />
-              <polyline
-                :points="trendChart.tokenPoints"
-                fill="none" stroke="#14b8a6" stroke-width="2"
-                stroke-linecap="round" stroke-linejoin="round"
-              />
-              <!-- 末端圆点 -->
-              <circle
-                :cx="trendChart.lastX" :cy="trendChart.lastYRequest" r="4"
-                fill="#fff" stroke="#3b82f6" stroke-width="2.5"
-              />
-              <circle
-                :cx="trendChart.lastX" :cy="trendChart.lastYToken" r="4"
-                fill="#fff" stroke="#14b8a6" stroke-width="2.5"
-              />
+              <line v-for="y in trendChart.gridYs" :key="y" :y1="y" :y2="y" x1="0" x2="900"
+                stroke="#e6ebf6" stroke-dasharray="5 5" />
+              <path :d="trendChart.area" fill="url(#trendFill)" />
+              <polyline :points="trendChart.points" fill="none" :stroke="trendChart.color"
+                stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
             </svg>
+            <div class="chart-samples" :style="{ color: trendChart.color }">
+              <span v-for="sample in trendChart.samples" :key="sample.date"
+                tabindex="0" class="chart-sample" role="img"
+                :class="{ 'align-left': sample.x < 30, 'align-right': sample.x > 70 }"
+                :style="{ left: sample.x + '%', top: sample.y + '%' }"
+                :aria-label="sample.date + ' · ' + sample.value">
+                <span aria-hidden="true">{{ formatDate(sample.date) }} · {{ sample.value }}</span>
+              </span>
+            </div>
             <!-- X 轴标签 -->
             <div class="trend-x-labels">
               <span
@@ -431,7 +388,6 @@ onMounted(() => {
       <div class="section-card">
         <div class="section-card__header">
           <h2 class="section-card__title">用户排行 · 前 10 名</h2>
-          <button class="link-action" @click="loadRanks">刷新</button>
         </div>
 
         <div class="period-tabs">
@@ -472,14 +428,14 @@ onMounted(() => {
                   <span class="user-chip__avatar" :style="{ background: getAvatarColor(idx) }">
                     {{ getInitial(item.name) }}
                   </span>
-                  <span class="user-chip__name">{{ item.name }}<small>{{ item.userCode || '#' + item.id }}</small></span>
+                  <span class="user-chip__name">{{ item.name }}<small v-if="item.userCode !== item.name">{{ item.userCode || '#' + item.id }}</small></span>
                 </div>
               </td>
-              <td class="num-col">{{ formatNumber(item.totalRequests) }}</td>
-              <td class="num-col">{{ amount(item.calls) }}</td>
-              <td class="num-col">{{ formatNumber(item.totalTokens) }}</td>
-              <td class="num-col">{{ percent(item.cacheRate) }}</td>
-              <td class="num-col num-col--cost">¥{{ item.totalCost.toFixed(6) }}</td>
+              <td data-label="请求次数" class="num-col">{{ formatNumber(item.totalRequests) }}</td>
+              <td data-label="模型调用" class="num-col">{{ amount(item.calls) }}</td>
+              <td data-label="Token" class="num-col">{{ formatNumber(item.totalTokens) }}</td>
+              <td data-label="缓存命中率" class="num-col">{{ percent(item.cacheRate) }}</td>
+              <td data-label="预估费用" class="num-col num-col--cost">¥{{ item.totalCost.toFixed(6) }}</td>
               <td class="num-col"><button class="link-action" @click="showLogs(item)">查看日志</button></td>
             </tr>
           </tbody>
@@ -515,9 +471,9 @@ onMounted(() => {
                 <span class="rank-badge" :class="getRankBadgeClass(idx)">{{ idx + 1 }}</span>
               </td>
               <td class="name-col">{{ item.name }}</td>
-              <td class="num-col">{{ formatNumber(item.totalRequests) }}</td>
-              <td class="num-col">{{ formatNumber(item.totalTokens) }}</td>
-              <td class="num-col num-col--cost">¥{{ item.totalCost.toFixed(6) }}</td>
+              <td data-label="请求次数" class="num-col">{{ formatNumber(item.totalRequests) }}</td>
+              <td data-label="Token" class="num-col">{{ formatNumber(item.totalTokens) }}</td>
+              <td data-label="预估费用" class="num-col num-col--cost">¥{{ item.totalCost.toFixed(6) }}</td>
             </tr>
           </tbody>
         </table>
@@ -529,25 +485,29 @@ onMounted(() => {
   </div>
 </template>
 
+<style scoped src="./admin.css">@container (max-width: 800px) {
+  .rank-table, .rank-table tbody { display: block; }
+  .rank-table thead { display: none; }
+  .rank-table tr {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) repeat(2, minmax(0, 1.35fr));
+    gap: 12px 8px;
+    align-items: center;
+    border-top: 1px solid var(--border-default);
+    padding: 16px 0;
+  }
+  .rank-table td { padding: 0; border: 0; width: auto; }
+  .rank-table .name-col { grid-column: 2 / 4; }
+  .rank-table .num-col { grid-column: span 1; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .rank-table td[data-label]:nth-child(3n) { grid-column: 1 / 3; }
+  .rank-table td[data-label]::before { display: block; content: attr(data-label); color: var(--text-muted); font-size: 12px; margin-bottom: 4px; }
+  .rank-table td:has(.link-action) { grid-area: 1 / 4; text-align: right; }
+}
+</style>
 <style scoped>
 /* ── 页头 ── */
-.page-header {
-  margin-bottom: 32px;
-}
-.page-header h1 {
-  font-size: 28px;
-  font-weight: 800;
-  color: var(--text-primary);
-  letter-spacing: -0.02em;
-  margin-bottom: 4px;
-}
-.page-header p {
-  font-size: 14px;
-  color: var(--text-secondary);
-  margin: 0;
-}
+.metrics-tabs { margin-bottom: 18px; }
 
-/* ── 错误提示 ── */
 .error-banner {
   display: flex;
   align-items: center;
@@ -569,57 +529,29 @@ onMounted(() => {
 /* ── KPI 卡片网格 ── */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 20px;
-  margin-bottom: 28px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
 }
-
 .kpi-card {
-  position: relative;
-  background: var(--surface-white);
-  border-radius: 16px;
-  padding: 24px;
-  overflow: hidden;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
-  cursor: default;
-}
-.kpi-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06);
-}
-
-/* 渐变顶部装饰条 */
-.kpi-card::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 3px;
-  border-radius: 3px;
-}
-.kpi-card--blue::after {
-  background: linear-gradient(90deg, #3b82f6, #60a5fa);
-}
-.kpi-card--teal::after {
-  background: linear-gradient(90deg, #14b8a6, #5eead4);
-}
-.kpi-card--amber::after {
-  background: linear-gradient(90deg, #f59e0b, #fbbf24);
-}
-.kpi-card--green::after {
-  background: linear-gradient(90deg, #22c55e, #4ade80);
-}
-
-.kpi-card__icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 8px;
-  display: flex;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
   align-items: center;
-  justify-content: center;
-  margin-bottom: 16px;
+  gap: 8px 10px;
+  padding: 18px 20px;
+  background: white;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  transition: transform .2s, box-shadow .2s;
+}
+.kpi-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+.kpi-card__icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
 }
 .kpi-card--blue .kpi-card__icon {
   background: #eff6ff;
@@ -644,9 +576,12 @@ onMounted(() => {
   color: var(--text-muted);
 }
 .kpi-card__value {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
   font-family: 'Poppins', 'Noto Sans SC', sans-serif;
-  font-size: 30px;
-  font-weight: 800;
+  font-size: clamp(22px, 2vw, 28px);
+  font-weight: 700;
   color: var(--text-primary);
   letter-spacing: -0.02em;
   margin-top: 4px;
@@ -681,15 +616,18 @@ onMounted(() => {
 .section-card {
   background: var(--surface-white);
   border-radius: 16px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-  padding: 28px 32px;
+  box-shadow: var(--shadow-xs);
+  border: 1px solid var(--border-default);
+  padding: 24px;
   margin-bottom: 24px;
 }
 .section-card__header {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 24px;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
 }
 .section-card__title {
   font-size: 17px;
@@ -707,32 +645,8 @@ onMounted(() => {
   flex-direction: column;
 }
 
-.trend-legend {
-  display: flex;
-  gap: 24px;
-  margin-bottom: 16px;
-}
-.trend-legend__item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-.trend-legend__dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  flex-shrink: 0;
-}
-.trend-legend__dot--blue {
-  background: #3b82f6;
-}
-.trend-legend__dot--teal {
-  background: #14b8a6;
-}
-
 .trend-chart-body {
+  padding-right: 14px;
   display: flex;
   gap: 12px;
 }
@@ -753,12 +667,47 @@ onMounted(() => {
   position: relative;
 }
 .trend-svg {
+  overflow: visible;
   width: 100%;
   height: 220px;
   display: block;
 }
 
+.chart-samples { position: absolute; inset: 0 0 22px; }
+.chart-sample {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 5px;
+  cursor: crosshair;
+}
+.chart-sample::before {
+  content: '';
+  display: block;
+  width: 6px;
+  height: 6px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  background: white;
+}
+.chart-sample span {
+  display: none;
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--text-primary);
+  color: white;
+  font-size: 12px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.chart-sample:hover, .chart-sample:focus { z-index: 1; }
+.chart-sample:hover span, .chart-sample:focus span { display: block; }
+.chart-sample.align-left span { left: 0; transform: none; }
+.chart-sample.align-right span { left: auto; right: 0; transform: none; }
 .trend-x-labels {
+  height: 16px;
   display: flex;
   justify-content: space-between;
   position: relative;
@@ -934,10 +883,10 @@ onMounted(() => {
 /* ── 响应式 ── */
 @media (max-width: 1024px) {
   .kpi-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .loading-placeholder {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .rank-grid {
     grid-template-columns: 1fr;
@@ -945,15 +894,14 @@ onMounted(() => {
 }
 
 @media (max-width: 640px) {
-  .kpi-grid {
-    grid-template-columns: 1fr;
-  }
-  .loading-placeholder {
-    grid-template-columns: 1fr;
-  }
-  .kpi-card__value {
-    font-size: 24px;
-  }
+  .kpi-grid { gap: 10px; margin-bottom: 14px; }
+  .kpi-card { grid-template-columns: 26px minmax(0, 1fr); padding: 13px 10px; gap: 6px; }
+  .kpi-card__icon { width: 26px; height: 26px; border-radius: 8px; }
+  .kpi-card__icon svg { width: 16px; }
+  .kpi-card__label { font-size: 12px; }
+  .kpi-card__value { font-size: 20px; }
+  .period-tab { padding: 7px 12px; }
+  .trend-x-labels span:nth-child(even):not(:last-child) { display: none; }
   .trend-svg {
     height: 160px;
   }
@@ -966,20 +914,17 @@ onMounted(() => {
 .model-head { flex-wrap: wrap; gap: 12px; }
 .model-head .period-tabs { margin: 0; flex-wrap: wrap; }
 .model-grid, .model-data { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-.model-grid > div { background: var(--surface-muted); padding: 16px; border-radius: 12px; }
+.model-grid > div { background: var(--surface-subtle); padding: 16px; border-radius: 12px; }
 .model-grid span, .model-data dt { color: var(--text-secondary); font-size: 13px; }
 .model-grid strong { display: block; margin-top: 6px; font-size: clamp(20px, 1.65vw, 26px); color: var(--text-primary); }
 .model-data { padding: 4px 16px; margin: 20px 0; }
 .model-data dd { margin: 5px 0 0; font-size: 16px; color: var(--text-primary); font-weight: 600; }
 .model-note, .model-panel small { display: block; margin: 5px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-secondary); }
-.metrics-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--border-default); margin: -12px 0 22px; }
-.metrics-tabs button, .link-action { background: none; border: 0; cursor: pointer; color: var(--brand-primary-dark); font: inherit; font-weight: 600; }
-.metrics-tabs button { padding: 12px 2px; border-bottom: 3px solid transparent; color: var(--text-secondary); font-size: 15px; }
-.metrics-tabs button[aria-pressed=true] { color: var(--brand-primary); border-color: currentColor; }
+.link-action { background: none; border: 0; cursor: pointer; color: var(--brand-primary-dark); font: inherit; font-weight: 600; }
 .link-action { font-size: 13px; padding: 0; }
 .link-action:hover { text-decoration: underline; }
 .open-logs { margin-top: 16px; }
-.rank-grid .section-card { min-width: 0; overflow-x: auto; }
+.rank-grid .section-card { container-type: inline-size; min-width: 0; overflow-x: auto; }
 .rank-table .num-col { text-align: right; }
 .rank-table .name-col { max-width: 220px; }
 .user-chip__name small { display: block; color: var(--text-secondary); font-weight: 400; margin-top: 3px; }
@@ -987,8 +932,26 @@ onMounted(() => {
   .model-grid, .model-data { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 }
 @media (max-width: 540px) {
-  .model-grid > div { padding: 10px; }
+  .model-grid > div { padding: 10px; overflow-wrap: anywhere; }
   .model-grid strong { font-size: 17px; }
   .model-data { padding: 0; }
+}
+@container (max-width: 800px) {
+  .rank-table, .rank-table tbody { display: block; }
+  .rank-table thead { display: none; }
+  .rank-table tr {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) repeat(2, minmax(0, 1.35fr));
+    gap: 12px 8px;
+    align-items: center;
+    border-top: 1px solid var(--border-default);
+    padding: 16px 0;
+  }
+  .rank-table td { padding: 0; border: 0; width: auto; }
+  .rank-table .name-col { grid-column: 2 / 4; }
+  .rank-table .num-col { grid-column: span 1; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .rank-table td[data-label]:nth-child(3n) { grid-column: 1 / 3; }
+  .rank-table td[data-label]::before { display: block; content: attr(data-label); color: var(--text-muted); font-size: 12px; margin-bottom: 4px; }
+  .rank-table td:has(.link-action) { grid-area: 1 / 4; text-align: right; }
 }
 </style>

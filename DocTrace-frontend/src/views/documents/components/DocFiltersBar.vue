@@ -50,13 +50,13 @@ const statusValue = computed({
     <div class="filters-bar__left">
       <!-- Group selector -->
       <div class="filters-bar__field filters-bar__field--group">
-        <label class="filters-bar__label" for="doc-group">群组</label>
+        <label class="filters-bar__label" for="doc-group">小组</label>
         <select
           id="doc-group" v-model="groupValue"
           class="filters-bar__select"
           :disabled="groupsLoading"
         >
-          <option :value="null" disabled>选择群组...</option>
+          <option :value="null" disabled>选择小组…</option>
           <option v-for="g in groups" :key="g.groupId" :value="g.groupId">
             {{ g.groupName }} ({{ g.relation === 'OWNER' ? '管理员' : '成员' }})
           </option>
@@ -117,8 +117,8 @@ const statusValue = computed({
   justify-content: space-between;
   align-items: flex-end;
   gap: 16px;
-  padding: 16px 18px;
-  margin-bottom: 18px;
+  padding: 12px 18px;
+  margin-bottom: 16px;
   background: var(--surface-white);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
@@ -176,14 +176,14 @@ const statusValue = computed({
 
 .filters-bar__select:focus,
 .filters-bar__input:focus {
-  background: #fff;
+  background-color: #fff;
   border-color: var(--brand-primary);
   box-shadow: 0 0 0 3px rgba(74, 144, 217, 0.1);
 }
 
 .filters-bar__select:hover:not(:disabled),
 .filters-bar__input:hover {
-  background: #fff;
+  background-color: #fff;
   border-color: var(--border-default);
 }
 
@@ -234,7 +234,7 @@ const statusValue = computed({
   font-weight: 600;
   letter-spacing: 0.01em;
   color: #fff;
-  background: linear-gradient(135deg, var(--brand-primary), var(--brand-primary-dark));
+  background: var(--brand-gradient);
   border: none;
   border-radius: var(--radius-sm);
   box-shadow: 0 4px 14px rgba(74, 144, 217, 0.25);

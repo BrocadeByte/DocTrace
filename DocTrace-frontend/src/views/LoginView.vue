@@ -41,17 +41,7 @@ async function handleLogin() {
   <div class="login-page">
     <div class="login-card">
       <a href="/" class="login-logo">
-        <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-          <defs>
-            <linearGradient id="loginPageGrad" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#4A90D9"/><stop offset="1" stop-color="#5CC9C1"/></linearGradient>
-            <path id="lpPetal" d="M16 3C17.5 6 20 9 22.5 10C20 11 17.5 11.5 16 13C14.5 11.5 12 11 9.5 10C12 9 14.5 6 16 3Z" fill="url(#loginPageGrad)" opacity="0.7"/>
-          </defs>
-          <use href="#lpPetal"/>
-          <use href="#lpPetal" transform="rotate(90 16 16)"/>
-          <use href="#lpPetal" transform="rotate(180 16 16)"/>
-          <use href="#lpPetal" transform="rotate(270 16 16)"/>
-          <circle cx="16" cy="16" r="5.5" fill="url(#loginPageGrad)"/>
-        </svg>
+        <img src="/doctrace.svg" alt="" width="34" height="34" />
         <span>DocTrace</span>
       </a>
 
@@ -60,8 +50,9 @@ async function handleLogin() {
 
       <form class="login-form" @submit.prevent="handleLogin">
         <div class="input-group">
-          <label>登录标识</label>
+          <label for="login-id">用户名或邮箱</label>
           <input
+            id="login-id"
             v-model="form.loginId"
             type="text"
             placeholder="用户名或邮箱"
@@ -70,8 +61,9 @@ async function handleLogin() {
         </div>
 
         <div class="input-group">
-          <label>密码</label>
+          <label for="password">密码</label>
           <input
+            id="password"
             v-model="form.password"
             type="password"
             placeholder="输入密码"
@@ -96,11 +88,11 @@ async function handleLogin() {
 
 <style scoped>
 .login-page {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(180deg, #f0f6fc 0%, #f8fafc 60%, #ffffff 100%);
+  background: var(--brand-halo), radial-gradient(#719eff30 .9px, transparent 1px) center / 22px 22px, #f5f8ff;
   padding: 40px 24px;
 }
 
@@ -109,8 +101,9 @@ async function handleLogin() {
   max-width: 420px;
   background: var(--surface-white);
   border-radius: var(--radius-lg);
-  padding: 44px 40px;
-  box-shadow: var(--shadow-xl);
+  padding: clamp(24px, 6vw, 40px);
+  animation: fade-in-up .38s ease-out;
+  box-shadow: 0 20px 70px #214a9c1a;
   border: 1px solid var(--border-default);
 }
 
@@ -120,7 +113,7 @@ async function handleLogin() {
   gap: 10px;
   font-family: 'Poppins', 'Noto Sans SC', sans-serif;
   font-weight: 700;
-  font-size: 17px;
+  font-size: 21px;
   color: var(--text-primary);
   margin-bottom: 28px;
 }
@@ -187,7 +180,7 @@ async function handleLogin() {
 .btn-login {
   padding: 12px 24px;
   border-radius: var(--radius-sm);
-  background: linear-gradient(135deg, var(--brand-primary), var(--brand-primary-dark));
+  background: var(--brand-gradient);
   color: #fff;
   font-size: 15px;
   font-weight: 600;

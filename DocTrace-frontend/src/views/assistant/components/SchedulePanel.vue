@@ -162,12 +162,20 @@ async function change(action: Change['action'], task?: Schedule) {
       </article>
     </template>
     <template v-else>
-      <div class="line">
+      <div class="line task-search">
         <input v-model="search" type="search" placeholder="搜索任务" aria-label="搜索任务" />
         <el-button type="primary" @click="edit()">＋ 新建任务</el-button>
       </div>
       <div v-if="!visible.length" class="empty">
-        {{ loading ? '正在加载…' : search ? '没有匹配的任务' : '还没有定时任务。试试让助手每天早上整理最新资讯。' }}
+        <template v-if="loading">正在加载…</template>
+        <template v-else-if="search">没有匹配的任务</template>
+        <template v-else>
+          <svg class="clock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="13" r="8.5"/><path d="M12 8v5l3.5 2M3 6l3-3m12 0 3 3"/>
+          </svg>
+          <h3>还没有定时任务</h3>
+          <p>新建任务，让助手每天早上帮你整理资讯。</p>
+        </template>
       </div>
       <article v-for="t in visible" :key="t.id">
         <div class="line">
@@ -203,7 +211,7 @@ async function change(action: Change['action'], task?: Schedule) {
 </template>
 
 <style scoped>
-:global(.schedule-panel .el-dialog__body) { max-height: 74dvh; overflow: auto; padding: 4px; }
+:global(.schedule-panel .el-dialog__body) { max-height: 74dvh; overflow: auto; }
 .line, .actions, footer, .week { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .actions { margin-top: 10px; gap: 10px; }
 .actions .el-button { margin: 0; }
@@ -217,7 +225,18 @@ article span { font-size: 12px; border-radius: 6px; padding: 3px 8px; background
 p { margin: 7px 0; overflow-wrap: anywhere; }
 small, .empty { color: var(--text-muted); font-size: 13px; }
 .error { color: #b74532; }
-.empty { padding: 52px 10px; text-align: center; }
+.task-search .el-button { height: 42px; border: none; background: var(--brand-gradient); }
+.task-search .el-button:hover { filter: brightness(1.08); }
+.empty { padding: 32px 12px; text-align: center; }
+.empty h3 { color: var(--text-primary); font-size: 16px; }
+.clock-icon {
+  width: 54px;
+  margin: 0 auto 14px;
+  padding: 12px;
+  color: var(--brand-primary);
+  border-radius: 16px;
+  background: var(--surface-accent);
+}
 form { display: grid; gap: 16px; }
 label { display: grid; gap: 7px; flex: 1; min-width: 100px; }
 input:not([type=checkbox]), textarea, select {

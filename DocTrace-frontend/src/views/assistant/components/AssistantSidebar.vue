@@ -229,7 +229,7 @@ function formatRelative(iso: string | null): string {
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: linear-gradient(135deg, var(--brand-primary), var(--brand-accent));
+  background: var(--brand-gradient);
   color: #fff;
   box-shadow: 0 4px 14px rgba(74, 144, 217, 0.25);
   flex-shrink: 0;
@@ -350,7 +350,7 @@ function formatRelative(iso: string | null): string {
   font-size: 0.88rem;
   font-weight: 600;
   color: #fff;
-  background: var(--brand-primary);
+  background: var(--brand-gradient);
   border: none;
   border-radius: 10px;
   cursor: pointer;
@@ -360,7 +360,7 @@ function formatRelative(iso: string | null): string {
 
 .asst-sidebar__new-chat:hover {
   transform: translateY(-1px);
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.25);
+  box-shadow: 0 6px 14px #354bdb24;
 }
 
 .asst-sidebar__new-chat:active {
@@ -453,7 +453,7 @@ function formatRelative(iso: string | null): string {
 }
 
 .asst-sidebar__item.is-active .asst-sidebar__item-bar {
-  background: linear-gradient(to bottom, var(--brand-primary), var(--brand-accent));
+  background: var(--brand-gradient);
 }
 
 .asst-sidebar__item-body {

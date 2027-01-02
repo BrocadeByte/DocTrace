@@ -8,6 +8,7 @@ import type { LoginPayload, RegisterPayload } from '@/api/auth'
 
 const props = defineProps<{
   visible: boolean
+  initialMode: 'login' | 'register'
 }>()
 
 const emit = defineEmits<{
@@ -41,7 +42,9 @@ function switchMode(target: 'login' | 'register') {
 }
 
 watch(() => props.visible, (val) => {
-  if (!val) {
+  if (val) {
+    switchMode(props.initialMode)
+  } else {
     errorMsg.value = ''
     loginForm.loginId = ''
     loginForm.password = ''
@@ -108,15 +111,16 @@ async function handleRegister() {
     :model-value="visible"
     :show-close="true"
     :close-on-click-modal="false"
-    :close-on-press-escape="false"
+    :title="mode === 'login' ? '登录 DocTrace' : '创建账号'"
     width="420px"
     align-center append-to-body
     @update:model-value="(val: boolean) => emit('update:visible', val)"
   >
     <template #header>
       <div class="modal-header">
+        <img src="/doctrace.svg" width="42" height="42" alt="" />
         <h2>{{ mode === 'login' ? '欢迎回来' : '创建账号' }}</h2>
-        <p>{{ mode === 'login' ? '登录 DocTrace' : '立即注册，开启智能知识服务' }}</p>
+        <p>{{ mode === 'login' ? '登录你的 DocTrace 工作台' : '注册后即可创建团队知识库' }}</p>
       </div>
     </template>
 
@@ -137,8 +141,9 @@ async function handleRegister() {
     <!-- Login form -->
     <form v-if="mode === 'login'" class="modal-form" @submit.prevent="handleLogin">
       <div class="input-group">
-        <label>登录标识</label>
+        <label for="login-id">用户名或邮箱</label>
         <input
+          id="login-id"
           v-model="loginForm.loginId"
           type="text"
           placeholder="用户名或邮箱"
@@ -146,8 +151,9 @@ async function handleRegister() {
         />
       </div>
       <div class="input-group">
-        <label>密码</label>
+        <label for="login-password">密码</label>
         <input
+          id="login-password"
           v-model="loginForm.password"
           type="password"
           placeholder="输入密码"
@@ -164,17 +170,19 @@ async function handleRegister() {
     <!-- Register form -->
     <form v-else class="modal-form" @submit.prevent="handleRegister">
       <div class="input-group">
-        <label>用户名 <span class="required">*</span></label>
+        <label for="register-username">用户名 <span class="required">*</span></label>
         <input
+          id="register-username"
           v-model="registerForm.username"
           type="text"
-          placeholder="字母、数字、下划线"
+          placeholder="字母、数字、下划线或短横线"
           autocomplete="username"
         />
       </div>
       <div class="input-group">
-        <label>邮箱 <span class="required">*</span></label>
+        <label for="register-email">邮箱 <span class="required">*</span></label>
         <input
+          id="register-email"
           v-model="registerForm.email"
           type="email"
           placeholder="your@email.com"
@@ -182,16 +190,18 @@ async function handleRegister() {
         />
       </div>
       <div class="input-group">
-        <label>显示名称</label>
+        <label for="register-displayName">显示名称</label>
         <input
+          id="register-displayName"
           v-model="registerForm.displayName"
           type="text"
           placeholder="您的称呼（可选）"
         />
       </div>
       <div class="input-group">
-        <label>密码 <span class="required">*</span></label>
+        <label for="register-password">密码 <span class="required">*</span></label>
         <input
+          id="register-password"
           v-model="registerForm.password"
           type="password"
           placeholder="设置密码"
@@ -211,8 +221,9 @@ async function handleRegister() {
 /* Header */
 .modal-header {
   text-align: center;
-  padding-top: 8px;
+  padding: 4px 0 0 36px;
 }
+.modal-header img { margin: 0 auto 12px; }
 .modal-header h2 {
   font-family: 'Poppins', 'Noto Sans SC', sans-serif;
   font-size: 22px;
@@ -221,7 +232,7 @@ async function handleRegister() {
   margin-bottom: 4px;
 }
 .modal-header p {
-  font-size: 13.5px;
+  font-size: 14px;
   color: var(--text-secondary);
   margin: 0;
 }
@@ -232,7 +243,7 @@ async function handleRegister() {
   background: var(--surface-muted);
   border-radius: var(--radius-sm);
   padding: 3px;
-  margin: 20px 0 16px;
+  margin: 2px 0 20px;
 }
 .mode-tab {
   flex: 1;
@@ -301,7 +312,7 @@ async function handleRegister() {
 .btn-submit {
   padding: 12px 24px;
   border-radius: var(--radius-sm);
-  background: linear-gradient(135deg, var(--brand-primary), var(--brand-primary-dark));
+  background: var(--brand-gradient);
   color: #fff;
   font-size: 15px;
   font-weight: 600;

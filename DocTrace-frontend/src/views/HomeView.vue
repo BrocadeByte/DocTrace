@@ -7,6 +7,13 @@ import { imageUrl } from '@/types/homepage'
 
 const current = shallowRef<Published>()
 const login = ref(false)
+const initialMode = ref<'login' | 'register'>('login')
+
+function openLogin(mode: 'login' | 'register' = 'login') {
+  initialMode.value = mode
+  login.value = true
+}
+
 const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
 const defaultIcon = icon?.href ?? ''
 const description = document.createElement('meta')
@@ -50,8 +57,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <LoginModal v-model:visible="login" />
-  <HomepageRenderer v-if="current" :key="current.version" :config="current.config" :version="current.version" @login="login = true" />
+  <LoginModal v-model:visible="login" :initial-mode="initialMode" />
+  <HomepageRenderer v-if="current" :key="current.version" :config="current.config" :version="current.version" @login="openLogin" />
   <div v-else class="loading" role="status">正在加载首页…</div>
 </template>
 
